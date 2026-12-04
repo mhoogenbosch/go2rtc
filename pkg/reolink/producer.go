@@ -58,7 +58,7 @@ func newProducer(s source, profile *Profile, talkFormat *baichuan.TalkFormat) *P
 		p.talk = &backchannel{producer: p, format: *talkFormat, maxAhead: talkMaxAhead, gateSilence: true}
 		p.Medias = append(p.Medias, &core.Media{
 			Kind: core.KindAudio, Direction: core.DirectionSendonly,
-			Codecs: talkCodecs(),
+			Codecs: talkCodecs(talkFormat.SampleRate),
 		})
 	}
 	return p

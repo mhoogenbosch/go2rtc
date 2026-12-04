@@ -3,6 +3,7 @@ package reolink
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -204,7 +205,7 @@ func TestBackchannelStartFailure(t *testing.T) {
 }
 
 func TestBackchannelLinearPCM(t *testing.T) {
-	for _, codec := range talkCodecs() {
+	for _, codec := range talkCodecs(16000) {
 		if codec.Name != core.CodecPCM && codec.Name != core.CodecPCML {
 			continue
 		}
@@ -246,12 +247,47 @@ func TestTalkCodecSupport(t *testing.T) {
 	}
 	for _, test := range tests {
 		codec := &core.Codec{Name: test.name, ClockRate: test.rate, Channels: 1}
-		if !talkCodecSupported(codec) {
+		if !talkCodecSupported(codec, 16000) {
 			t.Fatalf("unsupported parent PCM codec %s", codec)
 		}
 	}
-	if talkCodecSupported(&core.Codec{Name: core.CodecPCML, ClockRate: 44100, Channels: 1}) {
+	if talkCodecSupported(&core.Codec{Name: core.CodecPCML, ClockRate: 44100, Channels: 1}, 16000) {
 		t.Fatal("accepted unadvertised PCM clock rate")
+	}
+	g722 := &core.Codec{Name: core.CodecG722, ClockRate: 8000, Channels: 1}
+	if !talkCodecSupported(g722, 16000) || talkCodecSupported(g722, 8000) {
+		t.Fatal("G.722 must be offered for a 16 kHz camera only")
+	}
+	if first := talkCodecs(16000)[0]; first.Name != core.CodecG722 {
+		t.Fatalf("first talk codec for a 16 kHz camera = %s, want G.722 so browsers pick wideband", first.Name)
+	}
+}
+
+func TestBackchannelG722(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	format := baichuan.TalkFormat{SampleRate: 16000, SamplePrecision: 16, SamplesPerBlock: 1024}
+	talk := &fakeTalk{format: format, blocks: make(chan []byte, 4)}
+	b := &backchannel{producer: &Producer{ctx: ctx, cancel: cancel}, format: format, talk: talk}
+	if err := b.setCodec(&core.Codec{Name: core.CodecG722, ClockRate: 8000, Channels: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if b.upsample != nil || b.g722 == nil {
+		t.Fatal("G.722 must decode to 16 kHz directly, without the 8 kHz upsampler")
+	}
+	speech, err := os.ReadFile("../g722/testdata/zin.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 512 bytes of G.722 are 1024 samples at 16 kHz: exactly one camera block, sent in 20 ms packets
+	for i := 4000; i < 4512; i += 160 {
+		if err := b.Write(speech[i:min(i+160, 4512)]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantBlock(t, talk, format.BytesPerBlock())
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -266,7 +302,7 @@ func TestBackchannelRejectsInvalidPCM(t *testing.T) {
 	if err := b.Write([]byte{0}); err == nil || !strings.Contains(err.Error(), "odd length") {
 		t.Fatalf("unexpected odd PCM result: %v", err)
 	}
-	if talkCodecSupported(&core.Codec{Name: core.CodecPCML}) {
+	if talkCodecSupported(&core.Codec{Name: core.CodecPCML}, 16000) {
 		t.Fatal("accepted PCM without a clock rate")
 	}
 }

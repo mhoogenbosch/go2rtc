@@ -10,6 +10,7 @@ import (
 
 	"github.com/AlexxIT/go2rtc/pkg/baichuan"
 	"github.com/AlexxIT/go2rtc/pkg/core"
+	"github.com/AlexxIT/go2rtc/pkg/g722"
 	"github.com/AlexxIT/go2rtc/pkg/pcm"
 	"github.com/pion/rtp"
 )
@@ -57,6 +58,7 @@ type backchannel struct {
 	codec     core.Codec
 	transcode func([]byte) []byte
 	upsample  *upsampler
+	g722      *g722.Decoder // set instead of transcode for a G.722 microphone
 	samples   []int16
 	idle      *time.Timer
 	idleAt    time.Time
@@ -68,7 +70,7 @@ type backchannel struct {
 
 func (p *Producer) AddTrack(media *core.Media, codec *core.Codec, track *core.Receiver) error {
 	if p.talk == nil || media.Kind != core.KindAudio || media.Direction != core.DirectionSendonly ||
-		codec.Channels > 1 || !talkCodecSupported(codec) {
+		codec.Channels > 1 || !talkCodecSupported(codec, p.talk.format.SampleRate) {
 		return fmt.Errorf("reolink: unsupported talkback track")
 	}
 
@@ -96,11 +98,18 @@ func (p *Producer) AddTrack(media *core.Media, codec *core.Codec, track *core.Re
 	return nil
 }
 
-func talkCodecs() []*core.Codec {
-	codecs := []*core.Codec{
-		{Name: core.CodecPCMA, ClockRate: 8000, Channels: 1, PayloadType: 8},
-		{Name: core.CodecPCMU, ClockRate: 8000, Channels: 1, PayloadType: 0},
+// talkCodecs lists what the backchannel accepts, best first: WebRTC takes the first one the
+// browser offers. G.722 is wideband (16 kHz) where G.711 is 8 kHz, so it leads when the camera
+// plays 16 kHz.
+func talkCodecs(sampleRate uint32) []*core.Codec {
+	var codecs []*core.Codec
+	if sampleRate == 16000 {
+		codecs = append(codecs, &core.Codec{Name: core.CodecG722, ClockRate: 8000, Channels: 1, PayloadType: 9})
 	}
+	codecs = append(codecs,
+		&core.Codec{Name: core.CodecPCMA, ClockRate: 8000, Channels: 1, PayloadType: 8},
+		&core.Codec{Name: core.CodecPCMU, ClockRate: 8000, Channels: 1, PayloadType: 0},
+	)
 	for _, codec := range pcm.ProducerCodecs() {
 		if codec.Name != core.CodecPCM && codec.Name != core.CodecPCML ||
 			codec.ClockRate != 8000 && codec.ClockRate != 16000 {
@@ -113,11 +122,11 @@ func talkCodecs() []*core.Codec {
 	return codecs
 }
 
-func talkCodecSupported(codec *core.Codec) bool {
+func talkCodecSupported(codec *core.Codec, sampleRate uint32) bool {
 	if codec.ClockRate == 0 {
 		return false
 	}
-	for _, candidate := range talkCodecs() {
+	for _, candidate := range talkCodecs(sampleRate) {
 		if candidate.Name == codec.Name && candidate.ClockRate == codec.ClockRate {
 			return true
 		}
@@ -132,8 +141,16 @@ func (b *backchannel) setCodec(codec *core.Codec) error {
 		return fmt.Errorf("reolink: talkback closed")
 	}
 	b.codec = *codec
-	target := &core.Codec{Name: core.CodecPCML, ClockRate: b.format.SampleRate, Channels: 1}
+	b.samples = b.samples[:0]
 	b.upsample = nil
+	b.g722 = nil
+	if codec.Name == core.CodecG722 {
+		// 16 kHz samples straight from the decoder, as the camera plays them
+		b.g722 = g722.NewDecoder()
+		b.transcode = nil
+		return nil
+	}
+	target := &core.Codec{Name: core.CodecPCML, ClockRate: b.format.SampleRate, Channels: 1}
 	if b.codec.ClockRate*2 == b.format.SampleRate {
 		// 8 kHz from a browser: pcm.Transcode would repeat every sample, which sounds harsh,
 		// so decode at the source rate and interpolate with a halfband filter instead
@@ -161,13 +178,9 @@ func (b *backchannel) Write(payload []byte) error {
 	if inputSamples > maxTalkPacketSamples*uint64(b.codec.ClockRate)/uint64(b.format.SampleRate) {
 		return fmt.Errorf("reolink: talkback packet exceeds sample limit")
 	}
-	pcmBytes := b.transcode(payload)
-	if len(pcmBytes)&1 != 0 {
-		return fmt.Errorf("reolink: talkback produced odd PCM length %d", len(pcmBytes))
-	}
-	samples := make([]int16, len(pcmBytes)/2)
-	for i := range samples {
-		samples[i] = int16(binary.LittleEndian.Uint16(pcmBytes[2*i:]))
+	samples, err := b.decode(payload)
+	if err != nil {
+		return err
 	}
 	if b.upsample != nil {
 		samples = b.upsample.process(samples)
@@ -346,4 +359,20 @@ func (b *backchannel) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.closeSession()
+}
+
+// decode turns one microphone packet into samples at the camera's rate, before upsampling
+func (b *backchannel) decode(payload []byte) ([]int16, error) {
+	if b.g722 != nil {
+		return b.g722.Decode(payload), nil
+	}
+	pcmBytes := b.transcode(payload)
+	if len(pcmBytes)&1 != 0 {
+		return nil, fmt.Errorf("reolink: talkback produced odd PCM length %d", len(pcmBytes))
+	}
+	samples := make([]int16, len(pcmBytes)/2)
+	for i := range samples {
+		samples[i] = int16(binary.LittleEndian.Uint16(pcmBytes[2*i:]))
+	}
+	return samples, nil
 }
