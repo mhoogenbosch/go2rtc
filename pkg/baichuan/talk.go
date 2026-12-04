@@ -30,9 +30,12 @@ func (c *Client) ProbeTalk(ctx context.Context, channel uint8) (TalkFormat, erro
 	if err := c.Login(ctx); err != nil {
 		return TalkFormat{}, err
 	}
-	// The talk ability says yes on cameras without a speaker, so ask the device first.
-	if present, known := c.speaker(ctx); known && !present {
-		return TalkFormat{}, &UnsupportedTalkError{Reason: "device reports no speaker"}
+	// The talk ability says yes on cameras without a speaker, so ask the device first. Only for
+	// channel 0: behind a recorder or hub the device-level answer says nothing about one camera.
+	if channel == 0 {
+		if present, known := c.speaker(ctx); known && !present {
+			return TalkFormat{}, &UnsupportedTalkError{Reason: "device reports no speaker"}
+		}
 	}
 	config, err := c.talkConfig(ctx, channel)
 	if err != nil {

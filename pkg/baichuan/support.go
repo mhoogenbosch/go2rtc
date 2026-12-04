@@ -3,13 +3,16 @@ package baichuan
 import (
 	"context"
 	"encoding/xml"
+	"strconv"
+	"strings"
 	"time"
 )
 
 const (
-	maxSupportBody = 64 << 10
+	// maxSupportBody is generous: a frame over the limit closes the whole client, video included
+	maxSupportBody = 256 << 10
 	// supportTimeout bounds the speaker query, so a camera that ignores message 199 still
-	// leaves the talk ability query its time
+	// leaves the talk ability query its time (and never more than half of what is left)
 	supportTimeout = 2 * time.Second
 )
 
@@ -19,30 +22,39 @@ const (
 // E1 Pro and Video Doorbell PoE).
 type supportInfo struct {
 	XMLName    xml.Name `xml:"body"`
-	ChannelNum *int     `xml:"Support>channelNum"`
-	AudioTalk  *int     `xml:"Support>audioTalk"`
+	ChannelNum *string  `xml:"Support>channelNum"`
+	AudioTalk  *string  `xml:"Support>audioTalk"`
 }
 
 // parseSpeaker reports whether a single-channel device says it has a speaker. known is false
-// when the body does not say: no audioTalk element, unreadable XML, or a recorder or hub with
-// several channels, whose device-level value says nothing about one camera.
+// when the body does not say it plainly: unreadable XML, no channelNum of exactly 1 (a recorder
+// or hub, whose device-level value says nothing about one camera), or an audioTalk that is
+// empty or not a number.
 func parseSpeaker(body []byte) (present, known bool) {
 	if len(body) > maxSupportBody {
 		return false, false
 	}
 	var info supportInfo
-	if err := xml.Unmarshal(body, &info); err != nil || info.AudioTalk == nil {
+	if err := xml.Unmarshal(body, &info); err != nil || info.AudioTalk == nil || info.ChannelNum == nil {
 		return false, false
 	}
-	if info.ChannelNum != nil && *info.ChannelNum > 1 {
+	if strings.TrimSpace(*info.ChannelNum) != "1" {
 		return false, false
 	}
-	return *info.AudioTalk != 0, true
+	talk, err := strconv.Atoi(strings.TrimSpace(*info.AudioTalk))
+	if err != nil {
+		return false, false
+	}
+	return talk != 0, true
 }
 
 // speaker asks the device whether it has a speaker. Any error leaves it unknown.
 func (c *Client) speaker(ctx context.Context) (present, known bool) {
-	ctx, cancel := context.WithTimeout(ctx, supportTimeout)
+	timeout := supportTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline)/2)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	response, err := c.roundTrip(ctx, request{command: commandSupport, class: classOffset})
 	if err != nil {

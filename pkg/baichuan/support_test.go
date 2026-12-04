@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
@@ -17,10 +18,14 @@ func TestParseSpeaker(t *testing.T) {
 		{"speaker", `<body><Support version="1.1"><channelNum>1</channelNum><audioTalk>1</audioTalk></Support></body>`, true, true},
 		{"no speaker", `<body><Support version="1.1"><channelNum>1</channelNum><audioTalk>0</audioTalk></Support></body>`, false, true},
 		{"recorder", `<body><Support><channelNum>8</channelNum><audioTalk>0</audioTalk></Support></body>`, false, false},
+		{"no channelNum", `<body><Support><audioTalk>0</audioTalk></Support></body>`, false, false},
+		{"empty", `<body><Support><channelNum>1</channelNum><audioTalk></audioTalk></Support></body>`, false, false},
+		{"self-closing", `<body><Support><channelNum>1</channelNum><audioTalk/></Support></body>`, false, false},
+		{"not a number", `<body><Support><channelNum>1</channelNum><audioTalk>yes</audioTalk></Support></body>`, false, false},
 		{"silent", `<body><Support><channelNum>1</channelNum></Support></body>`, false, false},
 		{"broken", `<body><Support><audioTalk>1`, false, false},
 		// a per-channel item must not be read as the device value
-		{"item only", `<body><Support><item><chnID>0</chnID><audioTalk>0</audioTalk></item></Support></body>`, false, false},
+		{"item only", `<body><Support><channelNum>1</channelNum><item><chnID>0</chnID><audioTalk>0</audioTalk></item></Support></body>`, false, false},
 	} {
 		present, known := parseSpeaker([]byte(test.body))
 		if present != test.present || known != test.known {
@@ -50,6 +55,9 @@ func serveSupport(conn net.Conn, cfg Config, status uint16, body string, talk bo
 		var payload []byte
 		switch msg.header.Command {
 		case commandSupport:
+			if status == 0 {
+				continue // never answer
+			}
 			h.ResponseCode, payload = status, []byte(body)
 		case commandTalkAbility:
 			if !talk {
@@ -106,5 +114,28 @@ func TestProbeTalkFallsBackWhenSupportFails(t *testing.T) {
 	_, asked := probeAgainst(t, 400, ``, true)
 	if !asked {
 		t.Fatal("a refused Support query must fall back to the talk ability query")
+	}
+}
+
+func TestParseSpeakerRealSupport(t *testing.T) {
+	// an RLC-811A (with speaker), as the camera sent it
+	body, err := os.ReadFile("testdata/support-rlc811a.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, known := parseSpeaker(body); !present || !known {
+		t.Fatalf("RLC-811A: present=%v known=%v, want true true", present, known)
+	}
+}
+
+func TestProbeTalkSurvivesSilentSupport(t *testing.T) {
+	// a camera that never answers 199: the talk ability query must still be asked in time
+	start := time.Now()
+	_, asked := probeAgainst(t, 0, "", true)
+	if !asked {
+		t.Fatal("talk ability not asked after an unanswered Support query")
+	}
+	if elapsed := time.Since(start); elapsed > 2500*time.Millisecond {
+		t.Fatalf("probe took %v", elapsed)
 	}
 }
