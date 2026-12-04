@@ -22,6 +22,7 @@ const (
 	commandDeviceInfo  = 80
 	commandPing        = 93
 	commandAbility     = 151
+	commandSupport     = 199
 	commandTalkConfig  = 201
 	commandTalkData    = 202
 )
@@ -126,6 +127,8 @@ func payloadLimit(command uint32, limits Limits) uint32 {
 		limit = maxDeviceInfoBody
 	case commandAbility:
 		limit = maxCapabilityBody
+	case commandSupport:
+		limit = maxSupportBody
 	default:
 		return limits.MaxBody
 	}
