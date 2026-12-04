@@ -5,6 +5,7 @@ import (
 
 	"github.com/AlexxIT/go2rtc/pkg/aac"
 	"github.com/AlexxIT/go2rtc/pkg/baichuan"
+	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/pcm"
 	"github.com/pion/rtp"
 	"github.com/rs/zerolog"
@@ -241,5 +242,43 @@ func TestAudioFillsADPCMWithPCMASilence(t *testing.T) {
 	}
 	if total != 4000 || m.audioTS != 4000 {
 		t.Fatalf("ADPCM fill = %d samples, audioTS %d; want 4000", total, m.audioTS)
+	}
+}
+
+func TestProfileWritesSilenceBeforeVideo(t *testing.T) {
+	profile := deliveryTestProfile()
+	profile.camera = &Camera{registry: &Registry{log: zerolog.Nop()}, remote: "camera"}
+	audioMedia := &core.Media{Kind: core.KindAudio, Direction: core.DirectionRecvonly}
+	audioCodec := &core.Codec{Name: core.CodecAAC, ClockRate: 16000, Channels: 1}
+	audioMedia.Codecs = []*core.Codec{audioCodec}
+	profile.audio = core.NewReceiver(audioMedia, audioCodec)
+	var order []string
+	(&core.Node{Input: func(packet *rtp.Packet) {
+		order = append(order, "audio:"+string(rune('0'+len(packet.Payload))))
+	}}).WithParent(&profile.audio.Node)
+	(&core.Node{Input: func(*rtp.Packet) {
+		order = append(order, "video")
+	}}).WithParent(&profile.video.Node)
+
+	m := &mediaPipeline{audioKind: baichuan.MediaAAC, audioRate: 16000, audioFill: true}
+	silence := m.fillAudio(90000 / 8) // 125 ms = 2 frames
+	profile.writeFrame(mediaFrame{track: trackVideo, packet: &rtp.Packet{}, gapMs: 125, silence: silence})
+	if want := []string{"audio:4", "audio:4", "video"}; len(order) != 3 || order[0] != want[0] || order[1] != want[1] || order[2] != want[2] {
+		t.Fatalf("delivery order = %v, want %v", order, want)
+	}
+	if got := profile.audioSamples.Load(); got != 0 {
+		t.Fatalf("silence counted as %d received samples, want 0", got)
+	}
+}
+
+func TestAudioFillSkipsNonLC(t *testing.T) {
+	m := &mediaPipeline{}
+	packet := testAAC(0)
+	packet.Data[2] = packet.Data[2]&0x3f | 2<<6 // ADTS profile 2: AAC-SSR
+	if err := m.configureAudio(packet); err != nil {
+		t.Skipf("non-LC header rejected before fill check: %v", err)
+	}
+	if m.audioFill {
+		t.Fatal("non-LC AAC would be filled with an LC silent frame")
 	}
 }

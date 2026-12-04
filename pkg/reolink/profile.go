@@ -283,7 +283,9 @@ func (p *Profile) writeFrame(frame mediaFrame) {
 		p.videoFrames.Add(1)
 		p.video.WriteRTP(frame.packet)
 	} else if frame.track == trackAudio && p.audio != nil {
-		p.audioSamples.Add(uint64(frame.samples))
+		if !frame.silent {
+			p.audioSamples.Add(uint64(frame.samples))
+		}
 		p.audio.WriteRTP(frame.packet)
 	}
 }

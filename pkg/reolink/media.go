@@ -67,6 +67,9 @@ type mediaFrame struct {
 	// gapMs is the length of that gap
 	silence []mediaFrame
 	gapMs   uint64
+	// silent: this audio frame is generated silence; it is not counted as received audio, so
+	// the track rate check still sees what the camera actually sent
+	silent bool
 }
 
 func (f mediaFrame) valid() bool {
@@ -362,6 +365,7 @@ func (m *mediaPipeline) fillAudio(lag uint64) []mediaFrame {
 			track:   trackAudio,
 			packet:  &rtp.Packet{Header: rtp.Header{Timestamp: uint32(m.audioTS)}, Payload: payload},
 			samples: n,
+			silent:  true,
 		})
 		m.audioTS += uint64(n)
 		samples -= min(samples, uint64(n))
