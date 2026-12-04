@@ -170,6 +170,7 @@ type profileDiagnostics struct {
 	CapabilityInfo  string   `json:"capability_status,omitempty"`
 	Channels        []uint16 `json:"observed_channels,omitempty"`
 	LastError       string   `json:"last_error_class,omitempty"`
+	AudioRealigns   uint64   `json:"audio_realigns,omitempty"`
 }
 
 func (p *Producer) diagnostics() profileDiagnostics {
@@ -192,8 +193,9 @@ func (p *Producer) diagnostics() profileDiagnostics {
 		CameraType: profile.discovery.device.Type, CameraModel: profile.discovery.device.Model,
 		HardwareVersion: profile.discovery.device.Hardware, FirmwareVersion: profile.discovery.device.Firmware,
 		DeviceInfo: profile.discovery.deviceStatus, CapabilityInfo: profile.discovery.capabilityStatus,
-		Channels:  channels,
-		LastError: profile.errClass,
+		Channels:      channels,
+		LastError:     profile.errClass,
+		AudioRealigns: profile.audioRealigns.Load(),
 	}
 	if profile.pipeline.audioMedia != nil {
 		d.AudioCodec = profile.pipeline.audioMedia.Codecs[0].Name

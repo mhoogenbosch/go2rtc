@@ -18,6 +18,11 @@ const (
 	maxProbeBytes    = 32 << 20
 	maxProbePackets  = 4096
 	maxTimestampStep = uint32(30 * time.Second / time.Microsecond)
+	// maxAudioLag is how far audio may fall behind video, relative to where it started, before
+	// the audio clock is moved forward. Audio packets carry no timestamp, so audioTS counts
+	// samples, and every frame the camera drops becomes lag that never goes away. Reolinks drop
+	// about 0.5 s of AAC when a talk session opens and again when it closes.
+	maxAudioLag = 250 * time.Millisecond
 )
 
 type mediaError struct {
@@ -47,6 +52,8 @@ type mediaFrame struct {
 	packet  *rtp.Packet
 	track   mediaTrack
 	samples uint32
+	// realigned: this video frame moved the audio clock forward (see maxAudioLag)
+	realigned bool
 }
 
 func (f mediaFrame) valid() bool {
@@ -69,6 +76,17 @@ type mediaPipeline struct {
 	audioMedia  *core.Media
 	audioTS     uint64
 	audioRate   uint32
+	// audioSinceVideo: an audio frame arrived since the last video frame, so audio is flowing
+	// and not in the middle of a gap
+	audioSinceVideo bool
+
+	// avOffset is video minus audio in 90 kHz ticks, taken at the first video frame after audio
+	// started; the two clocks have unrelated bases, so only a change of this offset means drift
+	avOffset    int64
+	avOffsetSet bool
+	// audioLagged: the previous measurement was over maxAudioLag; one late packet must not
+	// move the clock, so a realign needs two in a row
+	audioLagged bool
 }
 
 func (m *mediaPipeline) configureVideo(packet baichuan.MediaPacket) error {
@@ -216,8 +234,9 @@ func (m *mediaPipeline) videoFrame(packet baichuan.MediaPacket) (mediaFrame, err
 	}
 	m.videoResync = false
 	return mediaFrame{
-		track:  trackVideo,
-		packet: &rtp.Packet{Header: rtp.Header{Timestamp: timestamp}, Payload: payload},
+		track:     trackVideo,
+		packet:    &rtp.Packet{Header: rtp.Header{Timestamp: timestamp}, Payload: payload},
+		realigned: m.realignAudio(),
 	}, nil
 }
 
@@ -260,7 +279,35 @@ func (m *mediaPipeline) audioFrame(packet baichuan.MediaPacket) (mediaFrame, err
 		samples: samples,
 	}
 	m.audioTS += uint64(samples)
+	m.audioSinceVideo = true
 	return frame, nil
+}
+
+// realignAudio runs on each video frame and reports whether it moved the audio clock. While audio
+// flows, audioTS (the end of the last audio frame) is within about one audio frame of the video
+// time. During a gap it is not measured, so the whole gap is corrected at once when audio is back.
+func (m *mediaPipeline) realignAudio() bool {
+	if !m.audioSinceVideo || m.audioRate == 0 {
+		return false
+	}
+	m.audioSinceVideo = false
+	offset := int64(m.videoTS.value) - int64(rescaleTimestamp(m.audioTS, m.audioRate, 90000))
+	if !m.avOffsetSet {
+		m.avOffset, m.avOffsetSet = offset, true
+		return false
+	}
+	lag := offset - m.avOffset
+	if lag <= int64(maxAudioLag/time.Millisecond)*90 {
+		m.audioLagged = false
+		return false
+	}
+	if !m.audioLagged {
+		m.audioLagged = true
+		return false
+	}
+	m.audioLagged = false
+	m.audioTS += rescaleTimestamp(uint64(lag), 90000, m.audioRate)
+	return true
 }
 
 type mediaProbe struct {
