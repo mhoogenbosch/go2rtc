@@ -85,7 +85,7 @@ type Profile struct {
 	recvBytes      atomic.Uint64
 	videoFrames    atomic.Uint64
 	audioSamples   atomic.Uint64
-	audioRealigns  atomic.Uint64
+	audioGaps      atomic.Uint64
 	videoRate      atomic.Uint64
 	videoRateEpoch uint32 // Odd until an accepted recovery frame anchors the video rate.
 
@@ -271,12 +271,16 @@ func (p *Profile) writeFrame(frame mediaFrame) {
 			}
 			p.videoRate.Store(uint64(p.videoRateEpoch)<<32 | uint64(frame.packet.Timestamp))
 		}
-		p.videoFrames.Add(1)
-		if frame.realign != 0 {
-			p.audioRealigns.Add(1)
+		if frame.gapMs != 0 {
+			p.audioGaps.Add(1)
 			p.camera.registry.log.Debug().Str("camera", p.camera.remote).Uint8("channel", p.key.Channel).
-				Str("profile", string(p.key.Stream)).Uint64("lag_ms", frame.realign/90).Msg("reolink audio realigned")
+				Str("profile", string(p.key.Stream)).Uint64("gap_ms", frame.gapMs).Int("frames", len(frame.silence)).
+				Msg("reolink audio gap filled with silence")
 		}
+		for _, silence := range frame.silence {
+			p.writeFrame(silence)
+		}
+		p.videoFrames.Add(1)
 		p.video.WriteRTP(frame.packet)
 	} else if frame.track == trackAudio && p.audio != nil {
 		p.audioSamples.Add(uint64(frame.samples))

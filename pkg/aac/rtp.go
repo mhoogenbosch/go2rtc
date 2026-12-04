@@ -63,32 +63,15 @@ func RTPDepay(handler core.HandlerFunc) core.HandlerFunc {
 	}
 }
 
-// maxSourceGap bounds a source timestamp jump that RTPPay carries over (about 10 s at 48 kHz);
-// a larger jump is a discontinuity, not lost audio
-const maxSourceGap = 512 * AUTime
-
 func RTPPay(handler core.HandlerFunc) core.HandlerFunc {
 	var seq uint16
 	var ts uint32
-	var lastSource uint32
-	var sourceSet bool
 
 	return func(packet *rtp.Packet) {
 		if packet.Version != RTPPacketVersionAAC {
 			handler(packet)
 			return
 		}
-
-		// The output counts one access unit per packet. When the source timestamp skips at least
-		// two units, audio was lost there: keep that gap, so audio stays in step with video.
-		// Smaller differences (timestamps rounded to milliseconds, or none at all) keep the
-		// fixed step.
-		if sourceSet {
-			if delta := packet.Timestamp - lastSource; delta >= 2*AUTime && delta <= maxSourceGap {
-				ts += delta - AUTime
-			}
-		}
-		lastSource, sourceSet = packet.Timestamp, true
 
 		// support ONLY one unit in payload
 		auSize := uint16(len(packet.Payload))

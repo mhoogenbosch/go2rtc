@@ -1,6 +1,7 @@
 package reolink
 
 import (
+	"bytes"
 	"fmt"
 	"time"
 
@@ -26,7 +27,14 @@ const (
 	// audioLagHold is how long the lag must last before it is corrected. Audio that was only
 	// late catches up within it; audio that was lost does not.
 	audioLagHold = time.Second
+	// maxAudioFill bounds the silence for one gap; a larger lag is left alone
+	maxAudioFill = 10 * time.Second
 )
+
+// aacSilence is one AAC-LC mono access unit that decodes to 1024 samples of silence: a single
+// channel element with max_sfb 0 (no spectral data), then the end element. It does not depend on
+// the sample rate.
+var aacSilence = []byte{0x01, 0x40, 0x20, 0x07}
 
 type mediaError struct {
 	err error
@@ -55,9 +63,10 @@ type mediaFrame struct {
 	packet  *rtp.Packet
 	track   mediaTrack
 	samples uint32
-	// realign is how far this video frame moved the audio clock forward, in 90 kHz ticks
-	// (see maxAudioLag)
-	realign uint64
+	// silence holds the audio frames that fill a gap found on this video frame (see maxAudioLag);
+	// gapMs is the length of that gap
+	silence []mediaFrame
+	gapMs   uint64
 }
 
 func (f mediaFrame) valid() bool {
@@ -80,6 +89,8 @@ type mediaPipeline struct {
 	audioMedia  *core.Media
 	audioTS     uint64
 	audioRate   uint32
+	// audioFill: silence can be generated for this track (AAC-LC mono, or ADPCM sent as PCMA)
+	audioFill bool
 	// audioSinceVideo: an audio frame arrived since the last video frame, so audio is flowing
 	// and not in the middle of a gap
 	audioSinceVideo bool
@@ -167,6 +178,8 @@ func (m *mediaPipeline) configureAudio(packet baichuan.MediaPacket) error {
 	m.audioMedia = &core.Media{
 		Kind: core.KindAudio, Direction: core.DirectionRecvonly, Codecs: []*core.Codec{codec},
 	}
+	// ADTS profile 1 is AAC-LC
+	m.audioFill = packet.Kind == baichuan.MediaADPCM || packet.Data[2]>>6 == 1 && codec.Channels == 1
 	m.audioKind = packet.Kind
 	m.audioTS = nowTimestamp(codec.ClockRate)
 	if m.epoch.audioSet {
@@ -238,11 +251,14 @@ func (m *mediaPipeline) videoFrame(packet baichuan.MediaPacket) (mediaFrame, err
 		return mediaFrame{}, mediaErrorf("reolink: video timestamp: %w", err)
 	}
 	m.videoResync = false
-	return mediaFrame{
-		track:   trackVideo,
-		packet:  &rtp.Packet{Header: rtp.Header{Timestamp: timestamp}, Payload: payload},
-		realign: m.realignAudio(),
-	}, nil
+	frame := mediaFrame{
+		track:  trackVideo,
+		packet: &rtp.Packet{Header: rtp.Header{Timestamp: timestamp}, Payload: payload},
+	}
+	if lag := m.audioGap(); lag != 0 {
+		frame.silence, frame.gapMs = m.fillAudio(lag), lag/90
+	}
+	return frame, nil
 }
 
 func (m *mediaPipeline) suppressInvalidVideo() {
@@ -288,12 +304,12 @@ func (m *mediaPipeline) audioFrame(packet baichuan.MediaPacket) (mediaFrame, err
 	return frame, nil
 }
 
-// realignAudio runs on each video frame and returns how far it moved the audio clock, in 90 kHz
-// ticks. While audio flows, audioTS (the end of the last audio frame) is within about one audio
-// frame of the video time. During a gap it is not measured, so the whole gap is corrected at
+// audioGap runs on each video frame and returns the audio lag in 90 kHz ticks once it should be
+// filled, or 0. While audio flows, audioTS (the end of the last audio frame) is within about one
+// audio frame of the video time. During a gap it is not measured, so the whole gap is found at
 // once when audio is back and the lag has lasted audioLagHold.
-func (m *mediaPipeline) realignAudio() uint64 {
-	if !m.audioSinceVideo || m.audioRate == 0 {
+func (m *mediaPipeline) audioGap() uint64 {
+	if !m.audioSinceVideo || !m.audioFill || m.audioRate == 0 {
 		return 0
 	}
 	m.audioSinceVideo = false
@@ -315,8 +331,42 @@ func (m *mediaPipeline) realignAudio() uint64 {
 		return 0
 	}
 	m.audioLagged = false
-	m.audioTS += rescaleTimestamp(uint64(lag), 90000, m.audioRate)
+	if lag > int64(maxAudioFill/time.Millisecond)*90 {
+		// not a dropped burst; take the new offset rather than send minutes of silence
+		m.avOffset = offset
+		return 0
+	}
 	return uint64(lag)
+}
+
+// fillAudio returns silent audio frames covering lag (90 kHz ticks) and advances audioTS past
+// them. The silence is counted like any other audio, so every consumer keeps audio in step with
+// video: the RTSP and MP4 outputs count AAC frames and ignore their timestamps.
+func (m *mediaPipeline) fillAudio(lag uint64) []mediaFrame {
+	samples := rescaleTimestamp(lag, 90000, m.audioRate)
+	var frames []mediaFrame
+	for samples > 0 {
+		var payload []byte
+		var n uint32
+		if m.audioKind == baichuan.MediaAAC {
+			// whole frames only: a remainder under half a frame stays as lag
+			if samples < 512 {
+				break
+			}
+			payload, n = aacSilence, 1024
+		} else {
+			n = uint32(min(samples, 1024))
+			payload = bytes.Repeat([]byte{pcm.PCMtoPCMA(0)}, int(n))
+		}
+		frames = append(frames, mediaFrame{
+			track:   trackAudio,
+			packet:  &rtp.Packet{Header: rtp.Header{Timestamp: uint32(m.audioTS)}, Payload: payload},
+			samples: n,
+		})
+		m.audioTS += uint64(n)
+		samples -= min(samples, uint64(n))
+	}
+	return frames
 }
 
 type mediaProbe struct {

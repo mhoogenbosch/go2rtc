@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/AlexxIT/go2rtc/pkg/aac"
+	"github.com/AlexxIT/go2rtc/pkg/baichuan"
+	"github.com/AlexxIT/go2rtc/pkg/pcm"
 	"github.com/pion/rtp"
 	"github.com/rs/zerolog"
 )
@@ -22,9 +24,10 @@ type avRun struct {
 type avResult struct {
 	// lagMs is the audio lag at the end against the start, measured after aac.RTPPay, the
 	// payloader the RTSP output uses (it is what Frigate records)
-	lagMs    int64
-	realigns int
-	audio    []uint32 // audio timestamps leaving the pipeline
+	lagMs   int64
+	gaps    int
+	silence int      // payload bytes of silence frames
+	audio   []uint32 // audio timestamps leaving the pipeline
 }
 
 func (r avRun) play(t *testing.T, m *mediaPipeline) avResult {
@@ -59,8 +62,13 @@ func (r avRun) play(t *testing.T, m *mediaPipeline) avResult {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if frame.realign != 0 {
-				res.realigns++
+			if frame.gapMs != 0 {
+				res.gaps++
+			}
+			for _, silence := range frame.silence {
+				res.audio = append(res.audio, silence.packet.Timestamp)
+				res.silence += len(silence.packet.Payload)
+				pay(silence.packet)
 			}
 			if len(payAudio) > 0 {
 				if !firstSet {
@@ -108,14 +116,14 @@ func talkGaps(us uint32) bool {
 	return us >= 1_500_000 && us < 2_000_000 || us >= 4_000_000 && us < 4_550_000
 }
 
-func TestAudioRealignsAfterTalkGaps(t *testing.T) {
+func TestAudioFillsTalkGaps(t *testing.T) {
 	for _, fps := range []uint32{10, 25} {
 		res := avRun{seconds: 8, fps: fps, drop: talkGaps}.play(t, newAVPipeline(t))
 		if res.lagMs > 100 || res.lagMs < -100 {
 			t.Fatalf("%d fps: audio lag on the RTSP output after two gaps = %d ms, want within 100 ms", fps, res.lagMs)
 		}
-		if res.realigns != 2 {
-			t.Fatalf("%d fps: audio realigns = %d, want 2", fps, res.realigns)
+		if res.gaps != 2 {
+			t.Fatalf("%d fps: audio gaps filled = %d, want 2", fps, res.gaps)
 		}
 		for i := 1; i < len(res.audio); i++ {
 			if step := res.audio[i] - res.audio[i-1]; step < 1024 || step >= 1<<31 {
@@ -127,8 +135,8 @@ func TestAudioRealignsAfterTalkGaps(t *testing.T) {
 
 func TestAudioKeepsTimestampsWithoutGaps(t *testing.T) {
 	res := avRun{seconds: 10, fps: 10}.play(t, newAVPipeline(t))
-	if res.realigns != 0 || res.lagMs > 100 || res.lagMs < -100 {
-		t.Fatalf("without gaps: realigns = %d, lag = %d ms", res.realigns, res.lagMs)
+	if res.gaps != 0 || res.lagMs > 100 || res.lagMs < -100 {
+		t.Fatalf("without gaps: gaps filled = %d, lag = %d ms", res.gaps, res.lagMs)
 	}
 	for i := 1; i < len(res.audio); i++ {
 		if step := res.audio[i] - res.audio[i-1]; step != 1024 {
@@ -140,26 +148,26 @@ func TestAudioKeepsTimestampsWithoutGaps(t *testing.T) {
 func TestAudioGapAroundThreshold(t *testing.T) {
 	// 128 ms stays below maxAudioLag; 384 ms is over it and is corrected
 	small := avRun{seconds: 5, fps: 10, drop: func(us uint32) bool { return us >= 2_000_000 && us < 2_128_000 }}
-	if res := small.play(t, newAVPipeline(t)); res.realigns != 0 {
-		t.Fatalf("realigns after a 128 ms gap = %d, want 0", res.realigns)
+	if res := small.play(t, newAVPipeline(t)); res.gaps != 0 {
+		t.Fatalf("realigns after a 128 ms gap = %d, want 0", res.gaps)
 	}
 	over := avRun{seconds: 5, fps: 10, drop: func(us uint32) bool { return us >= 2_000_000 && us < 2_384_000 }}
 	res := over.play(t, newAVPipeline(t))
-	if res.realigns != 1 || res.lagMs > 100 || res.lagMs < -100 {
-		t.Fatalf("after a 384 ms gap: realigns = %d, lag = %d ms; want 1 and within 100 ms", res.realigns, res.lagMs)
+	if res.gaps != 1 || res.lagMs > 100 || res.lagMs < -100 {
+		t.Fatalf("after a 384 ms gap: gaps filled = %d, lag = %d ms; want 1 and within 100 ms", res.gaps, res.lagMs)
 	}
 }
 
-func TestAudioLateBurstIsNotRealigned(t *testing.T) {
+func TestAudioLateBurstIsNotFilled(t *testing.T) {
 	// audio held 600 ms and then caught up, nothing lost: moving the clock would push audio ahead
 	late := avRun{seconds: 6, fps: 10, hold: func(us uint32) bool { return us >= 2_000_000 && us < 2_600_000 }}
 	res := late.play(t, newAVPipeline(t))
-	if res.realigns != 0 || res.lagMs > 100 || res.lagMs < -100 {
-		t.Fatalf("after a late burst: realigns = %d, lag = %d ms; want 0 and within 100 ms", res.realigns, res.lagMs)
+	if res.gaps != 0 || res.lagMs > 100 || res.lagMs < -100 {
+		t.Fatalf("after a late burst: gaps filled = %d, lag = %d ms; want 0 and within 100 ms", res.gaps, res.lagMs)
 	}
 }
 
-func TestAudioRealignNeedsAudio(t *testing.T) {
+func TestAudioFillNeedsAudio(t *testing.T) {
 	m := &mediaPipeline{}
 	if err := m.configureVideo(testH264Keyframe(0)); err != nil {
 		t.Fatal(err)
@@ -169,8 +177,8 @@ func TestAudioRealignNeedsAudio(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if frame.realign != 0 {
-			t.Fatal("video-only pipeline realigned audio")
+		if frame.gapMs != 0 || frame.silence != nil {
+			t.Fatal("video-only pipeline filled audio")
 		}
 	}
 	if m.avOffsetSet {
@@ -178,12 +186,60 @@ func TestAudioRealignNeedsAudio(t *testing.T) {
 	}
 }
 
-func TestProfileCountsAudioRealigns(t *testing.T) {
+func TestProfileCountsFilledGaps(t *testing.T) {
 	profile := deliveryTestProfile()
 	profile.camera = &Camera{registry: &Registry{log: zerolog.Nop()}, remote: "camera"}
-	profile.writeFrame(mediaFrame{track: trackVideo, packet: &rtp.Packet{}, realign: 45000})
+	silence := mediaFrame{track: trackAudio, packet: &rtp.Packet{Payload: aacSilence}, samples: 1024}
+	profile.writeFrame(mediaFrame{track: trackVideo, packet: &rtp.Packet{}, gapMs: 512, silence: []mediaFrame{silence}})
 	profile.writeFrame(mediaFrame{track: trackVideo, packet: &rtp.Packet{}})
-	if got := profile.audioRealigns.Load(); got != 1 {
-		t.Fatalf("audio realigns = %d, want 1", got)
+	if got := profile.audioGaps.Load(); got != 1 {
+		t.Fatalf("filled gaps = %d, want 1", got)
+	}
+}
+
+func TestAudioFillsWholeAACFrames(t *testing.T) {
+	res := avRun{seconds: 8, fps: 10, drop: talkGaps}.play(t, newAVPipeline(t))
+	if res.silence == 0 || res.silence%len(aacSilence) != 0 {
+		t.Fatalf("silence bytes = %d, want whole %d-byte AAC frames", res.silence, len(aacSilence))
+	}
+	// 0.5 s and 0.55 s at 16 kHz are 7.8 and 8.6 frames
+	if frames := res.silence / len(aacSilence); frames < 15 || frames > 18 {
+		t.Fatalf("silence frames = %d, want about 16", frames)
+	}
+}
+
+func TestAudioFillSkipsStereoAndHugeGaps(t *testing.T) {
+	stereo := &mediaPipeline{}
+	if err := stereo.configureVideo(testH264Keyframe(0)); err != nil {
+		t.Fatal(err)
+	}
+	packet := testAAC(0)
+	packet.Data[2], packet.Data[3] = packet.Data[2]&^1, packet.Data[3]&^0xc0|0x80 // channel configuration 2
+	if err := stereo.configureAudio(packet); err != nil {
+		t.Fatal(err)
+	}
+	if stereo.audioFill {
+		t.Fatal("stereo AAC would be filled with mono silence")
+	}
+	res := avRun{seconds: 16, fps: 10, drop: func(us uint32) bool { return us >= 2_000_000 && us < 13_000_000 }}.play(t, newAVPipeline(t))
+	if res.gaps != 0 {
+		t.Fatalf("an 11 s gap was filled %d times, want 0", res.gaps)
+	}
+}
+
+func TestAudioFillsADPCMWithPCMASilence(t *testing.T) {
+	m := &mediaPipeline{audioKind: baichuan.MediaADPCM, audioRate: 8000, audioFill: true}
+	frames := m.fillAudio(90000 / 2) // 0.5 s = 4000 samples
+	total := 0
+	for _, frame := range frames {
+		for _, b := range frame.packet.Payload {
+			if b != pcm.PCMtoPCMA(0) {
+				t.Fatalf("PCMA silence byte = %#x", b)
+			}
+		}
+		total += int(frame.samples)
+	}
+	if total != 4000 || m.audioTS != 4000 {
+		t.Fatalf("ADPCM fill = %d samples, audioTS %d; want 4000", total, m.audioTS)
 	}
 }
