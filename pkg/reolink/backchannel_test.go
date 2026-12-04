@@ -10,6 +10,7 @@ import (
 
 	"github.com/AlexxIT/go2rtc/pkg/baichuan"
 	"github.com/AlexxIT/go2rtc/pkg/core"
+	"github.com/AlexxIT/go2rtc/pkg/g722"
 	"github.com/pion/rtp"
 )
 
@@ -327,5 +328,24 @@ func wantBlock(t *testing.T, talk *fakeTalk, size int) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("talk block was not written")
+	}
+}
+
+func TestG722SilenceStaysUnderGate(t *testing.T) {
+	// ffmpeg's G.722 encode of digital silence, as a muted browser microphone sends it
+	code, err := os.ReadFile("../g722/testdata/silence.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := g722.NewDecoder().Decode(code)
+	if !silent(samples[64:], talkSilenceLevelG722) {
+		t.Fatal("decoded G.722 silence does not count as silence")
+	}
+	speech, err := os.ReadFile("../g722/testdata/zin.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if silent(g722.NewDecoder().Decode(speech[4000:4160]), talkSilenceLevelG722) {
+		t.Fatal("G.722 speech counts as silence")
 	}
 }

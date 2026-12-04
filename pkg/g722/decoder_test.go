@@ -82,3 +82,22 @@ func TestDecodeAcrossPackets(t *testing.T) {
 		}
 	}
 }
+
+// Random codes reach saturation and table corners that speech does not; ffmpeg decoded the
+// same 4000 random bytes (testdata/random-ffdec.raw).
+func TestDecodeRandomMatchesFFmpeg(t *testing.T) {
+	code, err := os.ReadFile("testdata/random.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := readPCM(t, "testdata/random-ffdec.raw")
+	got := NewDecoder().Decode(code)
+	if len(got) != len(want) {
+		t.Fatalf("decoded %d samples, ffmpeg %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sample %d = %d, ffmpeg %d", i, got[i], want[i])
+		}
+	}
+}

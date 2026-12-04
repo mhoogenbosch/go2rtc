@@ -27,6 +27,9 @@ const (
 	// talkSilenceLevel is the largest sample a packet may hold to count as silence. A muted browser
 	// microphone sends digital silence, PCMA 0xd5 decodes to 8.
 	talkSilenceLevel = 16
+	// talkSilenceLevelG722 is the same for a G.722 microphone: its decoder rings a little, digital
+	// silence decodes to about 4 and low input noise (±8) to about 22, where PCMA rounds both to 8
+	talkSilenceLevelG722 = 32
 	// talkSilenceHold: pauses in speech up to this long are sent; longer silence is not, so the idle
 	// timer ends the session about talkSilenceHold + talkIdleTimeout after the last sound
 	talkSilenceHold = 2 * time.Second
@@ -187,7 +190,11 @@ func (b *backchannel) Write(payload []byte) error {
 	}
 	if b.gateSilence {
 		now := time.Now()
-		quiet := silent(samples)
+		level := int16(talkSilenceLevel)
+		if b.g722 != nil {
+			level = talkSilenceLevelG722
+		}
+		quiet := silent(samples, level)
 		if !quiet {
 			b.lastSound = now
 		}
@@ -301,9 +308,9 @@ func (b *backchannel) wait(d time.Duration) error {
 	}
 }
 
-func silent(samples []int16) bool {
+func silent(samples []int16, level int16) bool {
 	for _, s := range samples {
-		if s > talkSilenceLevel || s < -talkSilenceLevel {
+		if s > level || s < -level {
 			return false
 		}
 	}

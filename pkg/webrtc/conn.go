@@ -24,9 +24,9 @@ type Conn struct {
 	offer  string
 	closed core.Waiter
 
-	// talkUntil (unix nanoseconds): camera audio to this browser stays muted
-	// until then because the browser is talking, see TalkDuck.
-	talkUntil atomic.Int64
+	// talkAt (unix nanoseconds): when the browser last spoke into its
+	// microphone; camera audio to it stays muted after that, see TalkDuck.
+	talkAt atomic.Int64
 }
 
 func NewConn(pc *webrtc.PeerConnection) *Conn {
@@ -105,6 +105,10 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 
 		// the browser's microphone (backchannel) drives TalkDuck
 		duck := TalkDuck > 0 && c.Mode == core.ModePassiveConsumer && remote.Kind() == webrtc.RTPCodecTypeAudio
+		var meter *talkMeter
+		if duck {
+			meter = newTalkMeter(codec)
+		}
 
 		for {
 			b := make([]byte, ReceiveMTU)
@@ -125,7 +129,7 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 			}
 
 			if duck {
-				c.noteTalk(codec, packet)
+				c.noteTalk(meter, packet)
 			}
 
 			track.WriteRTP(packet)
