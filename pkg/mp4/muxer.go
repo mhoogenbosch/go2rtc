@@ -3,6 +3,7 @@ package mp4
 import (
 	"encoding/hex"
 
+	"github.com/AlexxIT/go2rtc/pkg/aac"
 	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/h264"
 	"github.com/AlexxIT/go2rtc/pkg/h265"
@@ -143,7 +144,11 @@ func (m *Muxer) GetPayload(trackID byte, packet *rtp.Packet) []byte {
 			flags = iso.SampleVideoNonIFrame
 		}
 	case core.CodecAAC:
-		duration = 1024         // important for Apple Finder and QuickTime
+		// 1024 is important for Apple Finder and QuickTime; a source that skipped at least two
+		// access units lost audio there, so that gap is kept to stay in step with video
+		if duration < 2*aac.AUTime || duration > codec.ClockRate {
+			duration = aac.AUTime
+		}
 		flags = iso.SampleAudio // not important?
 	default:
 		flags = iso.SampleAudio // important for FLAC on Android Telegram

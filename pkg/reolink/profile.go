@@ -272,8 +272,10 @@ func (p *Profile) writeFrame(frame mediaFrame) {
 			p.videoRate.Store(uint64(p.videoRateEpoch)<<32 | uint64(frame.packet.Timestamp))
 		}
 		p.videoFrames.Add(1)
-		if frame.realigned {
+		if frame.realign != 0 {
 			p.audioRealigns.Add(1)
+			p.camera.registry.log.Debug().Str("camera", p.camera.remote).Uint8("channel", p.key.Channel).
+				Str("profile", string(p.key.Stream)).Uint64("lag_ms", frame.realign/90).Msg("reolink audio realigned")
 		}
 		p.video.WriteRTP(frame.packet)
 	} else if frame.track == trackAudio && p.audio != nil {
