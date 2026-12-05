@@ -137,6 +137,7 @@ func (c *Conn) noteTalk(meter *talkMeter, packet *rtp.Packet) {
 // sender's goroutine only, so its own state needs no lock.
 func (c *Conn) duckAudio(codec *core.Codec, handler core.HandlerFunc) core.HandlerFunc {
 	var floor float64 // camera level while nobody talks
+	var base float64  // floor after its last drop: the room at its quietest
 	var floorSet bool
 	var quietSince, lastPacket int64
 	var released int64 // the talkAt this sender has ended early
@@ -152,16 +153,19 @@ func (c *Conn) duckAudio(codec *core.Codec, handler core.HandlerFunc) core.Handl
 			if measurable {
 				switch {
 				case !floorSet:
-					floor, floorSet = rms, true
+					floor, base, floorSet = rms, rms, true
 				case rms < floor:
-					floor = rms
+					floor, base = rms, rms
 				case rms <= 2*max(floor, duckFloorMin):
 					// room-like sound raises it slowly
 					floor += (rms - floor) / 200
 				default:
-					// louder sound only creeps it up (a visitor for half a second moves it about 1%),
-					// so a room that really got louder (a fan) is learned within a minute or two
-					floor += (2*max(floor, duckFloorMin) - floor) / 2000
+					// louder sound only creeps it towards twice the quietest room level, a fixed
+					// target: a fan is learned within a minute or two, and a visitor talking on and
+					// on cannot raise the threshold beyond four times the quiet room
+					if target := 2 * max(base, duckFloorMin); floor < target {
+						floor += (target - floor) / 2000
+					}
 				}
 				floor = min(floor, duckFloorMax)
 			}

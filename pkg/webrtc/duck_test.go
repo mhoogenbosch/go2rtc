@@ -440,3 +440,31 @@ func TestDuckFloorRecoversAfterSilentPacket(t *testing.T) {
 		t.Fatalf("room level still pinned after a minute: released at %v, want ~800 ms", got)
 	}
 }
+
+func TestDuckFloorIgnoresLongVisitor(t *testing.T) {
+	// a visitor talking for 30 s without a pause right up to the talk: an echo at RMS ~530 stays
+	// muted. The room level creeps towards 2 x 150, so after 30 s the threshold is about 460; a
+	// target that moved with the level would have reached about 640.
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	duckRun(at, h, passed, -32000, 0, func(ms int) float64 {
+		if ms >= -30000 {
+			return 4243 // RMS ~3000
+		}
+		return 212 // RMS ~150
+	})
+	at(0)
+	c.noteTalk(newTalkMeter(pcma), speech())
+	got := duckRun(at, h, passed, 0, 1500, func(ms int) float64 {
+		if ms < 1000 {
+			return 750 // echo, RMS ~530
+		}
+		return 212
+	})
+	if len(got) > 0 && got[0] < 1000 {
+		t.Fatalf("echo released at %d ms after a long visitor", got[0])
+	}
+}
