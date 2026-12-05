@@ -419,3 +419,24 @@ func TestDuckLoudPacketAfterReleaseRestartsQuiet(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckFloorRecoversAfterSilentPacket(t *testing.T) {
+	// one packet of digital silence in a room at RMS ~300 must not pin the room level low for
+	// good: after a minute the room is learned again and the duck ends early
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	duckRun(at, h, passed, -60000, 0, func(ms int) float64 {
+		if ms == -60000 {
+			return 0
+		}
+		return 424 // RMS ~300
+	})
+	at(0)
+	c.noteTalk(newTalkMeter(pcma), speech())
+	if got := duckRun(at, h, passed, 0, 1500, func(int) float64 { return 424 }); len(got) == 0 || got[0] > 820 {
+		t.Fatalf("room level still pinned after a minute: released at %v, want ~800 ms", got)
+	}
+}

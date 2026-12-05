@@ -156,8 +156,12 @@ func (c *Conn) duckAudio(codec *core.Codec, handler core.HandlerFunc) core.Handl
 				case rms < floor:
 					floor = rms
 				case rms <= 2*max(floor, duckFloorMin):
-					// only room-like sound raises it; a visitor talking does not
+					// room-like sound raises it slowly
 					floor += (rms - floor) / 200
+				default:
+					// louder sound only creeps it up (a visitor for half a second moves it about 1%),
+					// so a room that really got louder (a fan) is learned within a minute or two
+					floor += (2*max(floor, duckFloorMin) - floor) / 2000
 				}
 				floor = min(floor, duckFloorMax)
 			}
