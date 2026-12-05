@@ -146,7 +146,12 @@ func (i *baichuanInput) ProbeTalk(ctx context.Context, channel uint8) (baichuan.
 }
 
 func (i *baichuanInput) StartTalk(ctx context.Context, channel uint8) (talkSession, error) {
-	return i.client.StartTalk(ctx, channel)
+	talk, err := i.client.StartTalk(ctx, channel)
+	if err != nil {
+		// a nil *baichuan.Talk in the interface is not a nil talkSession: return a real nil
+		return nil, err
+	}
+	return talk, nil
 }
 
 func (i *baichuanInput) Close() error {

@@ -408,3 +408,23 @@ func TestG722OutOfStepNoiseStaysUnderGate(t *testing.T) {
 		}
 	}
 }
+
+// A talk start that fails (the camera refuses a second talk session, or the Reolink app is
+// talking) can hand back a nil *baichuan.Talk inside the interface. open must not call Close on
+// it: on 05-12-2026 that panic took go2rtc down with every camera.
+func TestBackchannelFailedStartDoesNotPanic(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	format := baichuan.TalkFormat{SampleRate: 16000, SamplePrecision: 16, SamplesPerBlock: 1024}
+	b := &backchannel{producer: &Producer{ctx: ctx, cancel: cancel}, format: format}
+	b.start = func(context.Context) (talkSession, error) {
+		var talk *baichuan.Talk
+		return talk, errors.New("camera refused the talk session")
+	}
+	b.mu.Lock()
+	err := b.open()
+	b.mu.Unlock()
+	if err == nil {
+		t.Fatal("a failed start returned no error")
+	}
+}
