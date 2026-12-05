@@ -136,7 +136,7 @@ func TestDuplexKeepsSessionOpen(t *testing.T) {
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	go func() {
-		b.keepOpen(done)
+		b.keepOpen(done, nil)
 		close(finished)
 	}()
 	waitFor(t, func() bool { return opens.Load() == 1 })
@@ -179,5 +179,64 @@ func TestDuplexKeepsSessionOpen(t *testing.T) {
 	}
 	if last.Load().closes != 1 {
 		t.Fatal("Close did not close the duplex session")
+	}
+}
+
+// An open session that stops delivering talk return blocks (the camera ended the talk, for the
+// Reolink app for example) is closed and opened again.
+func TestDuplexReopensSilentSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, _ := newDuplex(duplexFormat)
+	var opens atomic.Int32
+	var sessions []*returnTalk
+	var mu sync.Mutex
+	b := &backchannel{producer: &Producer{ctx: ctx, cancel: cancel}, format: duplexFormat, duplex: d}
+	b.start = func(context.Context) (talkSession, error) {
+		opens.Add(1)
+		talk := &returnTalk{fakeTalk: fakeTalk{format: duplexFormat}}
+		mu.Lock()
+		sessions = append(sessions, talk)
+		mu.Unlock()
+		return talk, nil
+	}
+	done := make(chan struct{})
+	go b.keepOpen(done, nil)
+	defer close(done)
+	deadline := time.Now().Add(5 * time.Second)
+	for opens.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if opens.Load() < 2 {
+		t.Fatal("a session that delivered nothing for over 2 s was not reopened")
+	}
+	mu.Lock()
+	closed := sessions[0].closes
+	mu.Unlock()
+	if closed != 1 {
+		t.Fatalf("the silent session was closed %d times, want once", closed)
+	}
+}
+
+// keepOpen ends with the profile, also when the producer is not stopped (a failing redial).
+func TestDuplexKeepOpenEndsWithProfile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, _ := newDuplex(duplexFormat)
+	b := &backchannel{producer: &Producer{ctx: ctx, cancel: cancel}, format: duplexFormat, duplex: d}
+	b.start = func(context.Context) (talkSession, error) {
+		return &returnTalk{fakeTalk: fakeTalk{format: duplexFormat}}, nil
+	}
+	profileDone := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		b.keepOpen(make(chan struct{}), profileDone)
+		close(finished)
+	}()
+	close(profileDone)
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("keepOpen still runs after the profile ended")
 	}
 }

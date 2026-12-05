@@ -55,7 +55,7 @@ func newProducer(s source, profile *Profile, talkFormat *baichuan.TalkFormat) *P
 	duplexOn := s.duplex && talkFormat != nil
 	for _, media := range profile.pipeline.medias {
 		if duplexOn && media.Kind == core.KindAudio {
-			continue // the echo-cancelled talk return takes the place of the camera's audio
+			continue // parseURL already suppresses the camera's audio for duplex; this is only a guard
 		}
 		p.Medias = append(p.Medias, media)
 	}
@@ -84,7 +84,7 @@ func newProducer(s source, profile *Profile, talkFormat *baichuan.TalkFormat) *P
 func (p *Producer) Start() error {
 	p.profile.startProfile()
 	if p.talk != nil && p.talk.duplex != nil {
-		go p.talk.keepOpen(p.ctx.Done())
+		go p.talk.keepOpen(p.ctx.Done(), p.profile.done)
 	}
 	select {
 	case <-p.profile.done:
@@ -153,6 +153,9 @@ func (p *Producer) Stop() error {
 		<-p.profile.done
 		p.stopErr = errors.Join(p.stopErr, p.profile.closeError())
 		p.profile.closeReceivers()
+		if p.talk != nil && p.talk.duplex != nil {
+			p.talk.duplex.recv.Close()
+		}
 	})
 	return p.stopErr
 }

@@ -242,6 +242,9 @@ func (b *backchannel) Write(payload []byte) error {
 		}
 		b.producer.addSend(len(block))
 	}
+	if b.duplex != nil {
+		return nil // a duplex session has no idle timeout (keepOpen holds it)
+	}
 	b.idleAt = time.Now().Add(talkIdleTimeout)
 	if b.idle == nil {
 		b.idle = time.AfterFunc(talkIdleTimeout, b.closeIdle)

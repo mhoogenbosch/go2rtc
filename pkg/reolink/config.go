@@ -160,6 +160,8 @@ func parseURL(rawURL string) (source, error) {
 			return source{}, fmt.Errorf("reolink: duplex needs the backchannel")
 		}
 		s.duplex = true
+		// the camera's AAC would only be read into a receiver nobody uses: the duplex track replaces it
+		s.suppressAudio = true
 	default:
 		return source{}, fmt.Errorf("reolink: invalid duplex")
 	}

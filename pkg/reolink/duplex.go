@@ -19,7 +19,8 @@ const duplexDelayHint = 1289
 // talk session is open the camera sends its raw microphone together with what its speaker played,
 // and the canceller takes the speaker out of the microphone. A source with ?duplex=1 offers that
 // track (L16) instead of the camera's AAC and keeps the talk session open as long as it runs, so the
-// person on a call hears the camera from the first second, also while talking.
+// person on a call hears the camera from the first second, also while talking. It is a profile of
+// its own (audio off), so a call costs the camera one more connection, for as long as it lasts.
 type duplex struct {
 	recv   *core.Receiver
 	aec    *aec.Canceller
@@ -53,25 +54,48 @@ func (d *duplex) handle(r baichuan.TalkReturn) {
 	d.blocks.Add(1)
 }
 
-// keepOpen holds the talk session open while the producer runs, reopening it after a failure.
-func (b *backchannel) keepOpen(done <-chan struct{}) {
-	tick := time.NewTicker(time.Second)
+// duplexStall is how long an open session may deliver no talk return before keepOpen reopens it
+// (the camera ended the talk on its side, for example for the Reolink app)
+const duplexStall = 2 * time.Second
+
+// keepOpen holds the talk session open while the producer runs and its profile lives: it reopens
+// the session after a failure, with a growing pause (talkRetryDelay up to a minute), and when an
+// open session stops delivering talk return blocks.
+func (b *backchannel) keepOpen(done, profileDone <-chan struct{}) {
+	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
+	retry := talkRetryDelay
+	var lastBlocks uint64
+	lastChange := time.Now()
 	for {
 		b.mu.Lock()
-		if !b.closed && b.talk == nil && !time.Now().Before(b.retryAt) {
+		switch {
+		case b.closed:
+		case b.talk == nil && !time.Now().Before(b.retryAt):
 			if err := b.open(); err != nil {
-				b.retryAt = time.Now().Add(talkRetryDelay)
+				b.retryAt = time.Now().Add(retry)
+				retry = min(2*retry, time.Minute)
 				b.mu.Unlock()
 				b.producer.talkFailed(err)
+				b.mu.Lock()
 			} else {
-				b.mu.Unlock()
+				retry = talkRetryDelay
+				lastChange = time.Now()
 			}
-		} else {
-			b.mu.Unlock()
+		case b.talk != nil:
+			if blocks := b.duplex.blocks.Load(); blocks != lastBlocks {
+				lastBlocks, lastChange = blocks, time.Now()
+			} else if time.Since(lastChange) > duplexStall {
+				// open but silent: the camera ended the talk; start a fresh session
+				_ = b.closeSession()
+				lastChange = time.Now()
+			}
 		}
+		b.mu.Unlock()
 		select {
 		case <-done:
+			return
+		case <-profileDone:
 			return
 		case <-tick.C:
 		}
