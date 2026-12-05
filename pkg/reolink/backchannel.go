@@ -27,9 +27,11 @@ const (
 	// talkSilenceLevel is the largest sample a packet may hold to count as silence. A muted browser
 	// microphone sends digital silence, PCMA 0xd5 decodes to 8.
 	talkSilenceLevel = 16
-	// talkSilenceLevelG722 is the same for a G.722 microphone: its decoder rings a little, digital
-	// silence decodes to about 4 and low input noise (±8) to about 22, where PCMA rounds both to 8
-	talkSilenceLevelG722 = 32
+	// talkSilenceLevelG722 is the same for a G.722 microphone (~ -56 dBFS). Its decoder rings: digital
+	// silence decodes to about 4 and low noise to about 26, where PCMA rounds both to 8; after a lost
+	// packet it runs out of step with the browser's encoder for a while, and the same noise decodes
+	// to about 40
+	talkSilenceLevelG722 = 48
 	// talkSilenceHold: pauses in speech up to this long are sent; longer silence is not, so the idle
 	// timer ends the session about talkSilenceHold + talkIdleTimeout after the last sound
 	talkSilenceHold = 2 * time.Second

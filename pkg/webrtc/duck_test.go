@@ -217,3 +217,143 @@ func TestTalkMeterG722(t *testing.T) {
 		t.Fatal("G.722 speech not detected")
 	}
 }
+
+func tone(amp float64) *rtp.Packet { return &rtp.Packet{Payload: g711Tone(pcm.PCMtoPCMA, amp, 160)} }
+
+// duckRun plays 20 ms camera packets from fromMs to toMs with the amplitude amp(ms) and returns
+// the times at which camera audio passed. A negative amplitude means no packet at that moment.
+func duckRun(at func(int), h func(*rtp.Packet), passed *int, fromMs, toMs int, amp func(ms int) float64) []int {
+	var out []int
+	for ms := fromMs; ms < toMs; ms += 20 {
+		a := amp(ms)
+		if a < 0 {
+			continue
+		}
+		at(ms)
+		before := *passed
+		h(tone(a))
+		if *passed > before {
+			out = append(out, ms)
+		}
+	}
+	return out
+}
+
+func newDuck(t *testing.T, roomAmp float64) (func(int), func(*rtp.Packet), *int, *Conn) {
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	duckRun(at, h, passed, -1000, 0, func(int) float64 { return roomAmp })
+	at(0)
+	c.noteTalk(newTalkMeter(pcma), speech())
+	return at, h, passed, c
+}
+
+func TestDuckMutesAgainOnLateEcho(t *testing.T) {
+	at, h, passed, _ := newDuck(t, 100)
+	got := duckRun(at, h, passed, 0, 1500, func(ms int) float64 {
+		if ms >= 900 && ms < 1400 {
+			return 4000 // the echo arrives after the quiet stretch
+		}
+		return 100
+	})
+	for _, ms := range got {
+		if ms >= 900 && ms < 1400 {
+			t.Fatalf("echo passed at %d ms", ms)
+		}
+	}
+	if len(got) == 0 || got[0] < 800 {
+		t.Fatalf("first release at %v, want ~800 ms", got)
+	}
+}
+
+func TestDuckFloorIgnoresVisitorBeforeTalk(t *testing.T) {
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	duckRun(at, h, passed, -2000, 0, func(ms int) float64 {
+		if ms >= -1000 {
+			return 4000 // the visitor talks in the last second before the browser does
+		}
+		return 100
+	})
+	at(0)
+	c.noteTalk(newTalkMeter(pcma), speech())
+	got := duckRun(at, h, passed, 0, 1500, func(ms int) float64 {
+		if ms < 1000 {
+			return 1200 // echo, quieter than the visitor
+		}
+		return 100
+	})
+	if len(got) > 0 && got[0] < 1000 {
+		t.Fatalf("echo counted as room: released at %d ms", got[0])
+	}
+}
+
+func TestDuckPacketGapIsNotQuiet(t *testing.T) {
+	at, h, passed, _ := newDuck(t, 100)
+	got := duckRun(at, h, passed, 0, 1500, func(ms int) float64 {
+		if ms > 500 && ms < 1000 {
+			return -1 // no camera packets
+		}
+		return 100
+	})
+	if len(got) == 0 || got[0] < 1300 {
+		t.Fatalf("released at %v across a packet gap, want >= 1300 ms", got)
+	}
+}
+
+func TestDuckThresholdOverDigitalSilence(t *testing.T) {
+	// room in digital silence: duckFloorMin keeps a soft camera level quiet (amplitude 150 =
+	// RMS 106, under 2*100) and a louder one loud (amplitude 400 = RMS 283)
+	at, h, passed, _ := newDuck(t, 0)
+	if got := duckRun(at, h, passed, 0, 1500, func(int) float64 { return 150 }); len(got) == 0 || got[0] > 820 {
+		t.Fatalf("level 150 over a silent room released at %v, want ~800 ms", got)
+	}
+	at, h, passed, _ = newDuck(t, 0)
+	if got := duckRun(at, h, passed, 0, 1500, func(int) float64 { return 400 }); len(got) != 0 {
+		t.Fatalf("amplitude 400 over a silent room released at %d ms, want the full hold", got[0])
+	}
+}
+
+func TestDuckTalkBeforeAnyCameraPacket(t *testing.T) {
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	c.noteTalk(newTalkMeter(pcma), speech())
+	got := duckRun(at, h, passed, 0, 2000, func(int) float64 { return 100 })
+	if len(got) == 0 || got[0] != 1500 {
+		t.Fatalf("without a learned room level released at %v, want 1500 ms", got)
+	}
+}
+
+func TestLevelPCMByteOrder(t *testing.T) {
+	be := &core.Codec{Name: core.CodecPCM}
+	le := &core.Codec{Name: core.CodecPCML}
+	if v, _ := level(be, []byte{0x10, 0x00, 0x10, 0x00}); v != 4096 {
+		t.Fatalf("PCM (big endian) level = %v, want 4096", v)
+	}
+	if v, _ := level(le, []byte{0x00, 0x10, 0x00, 0x10}); v != 4096 {
+		t.Fatalf("PCML (little endian) level = %v, want 4096", v)
+	}
+}
+
+func TestTalkMeterG722IgnoresRoomNoise(t *testing.T) {
+	// white noise at about -55 dBFS through ffmpeg's G.722 encoder
+	noise, err := os.ReadFile("../g722/testdata/noise50.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTalkMeter(&core.Codec{Name: core.CodecG722, ClockRate: 8000})
+	for i := 0; i+160 <= len(noise); i += 160 {
+		if m.active(noise[i : i+160]) {
+			t.Fatalf("G.722 room noise counted as speech at byte %d", i)
+		}
+	}
+}

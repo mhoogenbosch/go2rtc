@@ -345,7 +345,52 @@ func TestG722SilenceStaysUnderGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if silent(g722.NewDecoder().Decode(speech[4000:4160]), talkSilenceLevelG722) {
-		t.Fatal("G.722 speech counts as silence")
+	// decoded from the start, as from a browser: most 20 ms packets of the sentence count as sound
+	decoded := g722.NewDecoder().Decode(speech)
+	loud := 0
+	for i := 0; i+320 <= len(decoded); i += 320 {
+		if !silent(decoded[i:i+320], talkSilenceLevelG722) {
+			loud++
+		}
+	}
+	if packets := len(decoded) / 320; loud < packets/2 {
+		t.Fatalf("only %d of %d G.722 speech packets count as sound", loud, packets)
+	}
+}
+
+// A muted or quiet G.722 microphone (low noise peaking at 27 after decoding) must not open a talk
+// session, so the Reolink app keeps the speaker; G.711's level of 16 would open one. Decoded from
+// the start of the stream, as from a browser.
+func TestBackchannelG722QuietMicDoesNotOpen(t *testing.T) {
+	noise, err := os.ReadFile("../g722/testdata/noiselow.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := g722.NewDecoder().Decode(noise)[64:]
+	if silent(decoded, talkSilenceLevel) || !silent(decoded, talkSilenceLevelG722) {
+		t.Fatal("test noise must sit between the G.711 and the G.722 silence level")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	format := baichuan.TalkFormat{SampleRate: 16000, SamplePrecision: 16, SamplesPerBlock: 1024}
+	opens := 0
+	b := &backchannel{producer: &Producer{ctx: ctx, cancel: cancel}, format: format, gateSilence: true}
+	b.start = func(context.Context) (talkSession, error) {
+		opens++
+		return &fakeTalk{format: format, writeFn: func(context.Context, []byte) error { return nil }}, nil
+	}
+	if err := b.setCodec(&core.Codec{Name: core.CodecG722, ClockRate: 8000, Channels: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i+160 <= len(noise); i += 160 {
+		if err := b.Write(noise[i : i+160]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opens != 0 {
+		t.Fatalf("a quiet G.722 microphone opened %d talk sessions", opens)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

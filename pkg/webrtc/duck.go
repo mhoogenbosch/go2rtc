@@ -37,6 +37,11 @@ const (
 	// duckFloorMin is the lowest room level used, so digital silence before the
 	// talk does not make every echo count as loud (~ -50 dBFS)
 	duckFloorMin = 100
+	// duckFloorMax caps the room level (~ -38 dBFS): a room is rarely louder, and
+	// an echo must not count as the room
+	duckFloorMax = 400
+	// duckMaxGap: a longer pause between camera packets restarts the quiet count
+	duckMaxGap = 100 * time.Millisecond
 )
 
 // duckNow is the clock, replaced in tests
@@ -133,40 +138,52 @@ func (c *Conn) noteTalk(meter *talkMeter, packet *rtp.Packet) {
 func (c *Conn) duckAudio(codec *core.Codec, handler core.HandlerFunc) core.HandlerFunc {
 	var floor float64 // camera level while nobody talks
 	var floorSet bool
-	var quietSince int64
-	var released int64 // the talkAt this sender has already ended early
+	var quietSince, lastPacket int64
+	var released int64 // the talkAt this sender has ended early
 	return func(packet *rtp.Packet) {
 		now := duckNow()
+		gap := now-lastPacket > int64(duckMaxGap)
+		lastPacket = now
 		talkAt := c.talkAt.Load()
 		rms, measurable := level(codec, packet.Payload)
 		if talkAt == 0 || now >= talkAt+int64(TalkDuck) {
-			// nobody talking: learn the room level
+			// nobody talking: learn the room level. It follows a drop at once and a rise slowly,
+			// so a visitor speaking just before the talk does not count as the room.
 			if measurable {
-				if !floorSet {
+				switch {
+				case !floorSet:
 					floor, floorSet = rms, true
-				} else {
-					floor += (rms - floor) / 20
+				case rms < floor:
+					floor = rms
+				default:
+					floor += (rms - floor) / 200
 				}
+				floor = min(floor, duckFloorMax)
 			}
 			handler(packet)
 			return
 		}
+		quiet := measurable && floorSet && rms <= 2*max(floor, duckFloorMin)
 		if released == talkAt {
-			handler(packet)
-			return
-		}
-		if measurable && floorSet && now >= talkAt+int64(duckMinHold) {
-			if rms <= 2*max(floor, duckFloorMin) {
-				if quietSince < talkAt+int64(duckMinHold) {
-					quietSince = now
-				}
-				if now-quietSince >= int64(duckQuiet) {
-					released = talkAt
-					handler(packet)
-				}
+			if measurable && !quiet {
+				// the echo came later than the quiet stretch: mute again
+				released, quietSince = 0, 0
 				return
 			}
+			handler(packet)
+			return
+		}
+		if !quiet || now < talkAt+int64(duckMinHold) {
 			quietSince = 0
+			return
+		}
+		// a gap in camera packets is not quiet: start counting again
+		if quietSince < talkAt+int64(duckMinHold) || gap {
+			quietSince = now
+		}
+		if now-quietSince >= int64(duckQuiet) {
+			released = talkAt
+			handler(packet)
 		}
 	}
 }
