@@ -20,12 +20,13 @@ const (
 	// Video Doorbell, and the rest is room for its tail
 	partitions = 10
 
-	muDefault = 1.0   // adaptation step of the background filter, normalised over all partitions
-	delta     = 1e4   // regularisation of the per-bin normalisation
-	gMin      = 0.1   // strongest suppression of a residual echo bin (-20 dB)
-	over      = 3.0   // exponent on the coherence gain: higher suppresses residual echo harder (4 cost the visitor 0.4 dB more for 0.5 dB)
-	alpha     = 0.8   // smoothing of the spectra per block
-	floor     = 1e-10 // keeps divisions finite
+	muDefault   = 1.0   // adaptation step of the background filter, normalised over all partitions
+	delta       = 1e4   // regularisation of the per-bin normalisation
+	gMin        = 0.1   // strongest suppression of a residual echo bin (-20 dB)
+	over        = 3.0   // exponent on the coherence gain: higher suppresses residual echo harder (4 cost the visitor 0.4 dB more for 0.5 dB)
+	alpha       = 0.8   // smoothing of the spectra per block
+	worseBlocks = 30    // blocks of both filters doing 25 % worse than nothing before they restart (0.5 s)
+	floor       = 1e-10 // keeps divisions finite
 )
 
 // Canceller holds the state of one echo canceller. Use New.
@@ -43,6 +44,7 @@ type Canceller struct {
 
 	df, db, dd float64 // smoothed block energies: foreground error, background error, microphone
 	better     int     // consecutive blocks the background beat the foreground
+	worse      int     // consecutive blocks both filters did worse than no filter
 
 	// residual suppressor
 	ePrev, dPrev  [Block]float64 // previous linear error and microphone blocks
@@ -55,11 +57,15 @@ type Canceller struct {
 	olap          [Block]float64 // overlap-add tail
 	gain          []float64      // smoothed suppression gain per bin
 
-	buf []complex128 // scratch
+	buf, errSpec []complex128 // scratch
 }
 
-func New() *Canceller {
-	c := &Canceller{f: newFFT(n), power: make([]float64, n), gain: make([]float64, n), buf: make([]complex128, n)}
+// New returns a canceller. delayHint is the expected echo delay in samples, or 0 when unknown; the
+// canceller measures it anyway, a hint only helps the first second of the first talk (1289 on a
+// Reolink Video Doorbell PoE).
+func New(delayHint int) *Canceller {
+	c := &Canceller{f: newFFT(n), power: make([]float64, n), gain: make([]float64, n/2+1),
+		buf: make([]complex128, n), errSpec: make([]complex128, n)}
 	for p := 0; p < partitions; p++ {
 		c.xs[p] = make([]complex128, n)
 		c.wf[p] = make([]complex128, n)
@@ -75,6 +81,9 @@ func New() *Canceller {
 	c.sxx, c.see, c.sdd = make([]float64, n/2+1), make([]float64, n/2+1), make([]float64, n/2+1)
 	c.sxe, c.sde = make([]complex128, n/2+1), make([]complex128, n/2+1)
 	c.mu = muDefault
+	if delayHint > 0 && delayHint < partitions*Block {
+		c.delay = delayHint
+	}
 	c.regFactor = 1
 	return c
 }
@@ -139,7 +148,8 @@ func (c *Canceller) cancel(d, x, e, y *[Block]float64) {
 		c.buf[Block+i] = complex(eb[i], 0)
 	}
 	c.f.transform(c.buf, false)
-	errSpec := append([]complex128(nil), c.buf...)
+	copy(c.errSpec, c.buf)
+	errSpec := c.errSpec
 	for p := 0; p < partitions; p++ {
 		for k := range c.buf {
 			c.buf[k] = c.wb[p][k] + complex(c.mu/(partitions*c.power[k]+c.reg), 0)*cmplx.Conj(c.xs[p][k])*errSpec[k]
@@ -163,6 +173,11 @@ func (c *Canceller) cancel(d, x, e, y *[Block]float64) {
 	c.dd = 0.7*c.dd + 0.3*sd
 	c.df = 0.7*c.df + 0.3*sf
 	c.db = 0.7*c.db + 0.3*sb
+	if c.df > 1.25*c.dd+floor && c.db > 1.25*c.dd+floor {
+		c.worse++
+	} else {
+		c.worse = 0
+	}
 	switch {
 	case c.db < 0.7*c.df && c.db < c.dd:
 		if c.better++; c.better >= 3 {
@@ -171,7 +186,20 @@ func (c *Canceller) cancel(d, x, e, y *[Block]float64) {
 			}
 			c.df = c.db
 			c.better = 0
+			// a better foreground: read the echo delay now, not only on the block counter, so the
+			// suppressor works from the first second of a talk
+			c.estimateDelay()
 		}
+	case c.worse >= worseBlocks:
+		// both filters have done worse than doing nothing for a while: the echo path changed
+		// (the speaker got quieter or went silent). Start over; copying the foreground back
+		// would lock it up.
+		for p := range c.wb {
+			clear(c.wb[p])
+			clear(c.wf[p])
+		}
+		c.df, c.db = c.dd, c.dd
+		c.better, c.worse = 0, 0
 	case c.db > 2*c.dd+floor:
 		// the background diverged (speech at the camera): start it again from the foreground
 		for p := range c.wb {
@@ -263,17 +291,20 @@ func (c *Canceller) suppress(d, e *[Block]float64) [Block]float64 {
 
 // estimateDelay reads the echo delay from the peak of the foreground filter.
 func (c *Canceller) estimateDelay() {
-	best, at := 0.0, -1
+	best, at, sum := 0.0, -1, 0.0
 	for p := 0; p < partitions; p++ {
 		copy(c.buf, c.wf[p])
 		c.f.transform(c.buf, true)
 		for i := 0; i < Block; i++ {
-			if v := math.Abs(real(c.buf[i])); v > best {
+			v := math.Abs(real(c.buf[i]))
+			sum += v
+			if v > best {
 				best, at = v, p*Block+i
 			}
 		}
 	}
-	if at >= 0 && best > 1e-3 {
+	// only a clear peak: a filter that is still mostly noise keeps the previous delay
+	if at >= 0 && best > 8*sum/float64(partitions*Block) {
 		c.delay = at
 	}
 }
