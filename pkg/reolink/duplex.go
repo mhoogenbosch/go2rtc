@@ -18,7 +18,7 @@ const duplexDelayHint = 1289
 // duplex turns the talk return of a mixAudioStream camera into an echo-free audio track: while a
 // talk session is open the camera sends its raw microphone together with what its speaker played,
 // and the canceller takes the speaker out of the microphone. A source with ?duplex=1 offers that
-// track instead of the camera's AAC and keeps the talk session open as long as it runs, so the
+// track (L16) instead of the camera's AAC and keeps the talk session open as long as it runs, so the
 // person on a call hears the camera from the first second, also while talking.
 type duplex struct {
 	recv   *core.Receiver
@@ -28,7 +28,8 @@ type duplex struct {
 }
 
 func newDuplex(format baichuan.TalkFormat) (*duplex, *core.Media) {
-	codec := &core.Codec{Name: core.CodecPCML, ClockRate: format.SampleRate, Channels: 1, PayloadType: core.PayloadTypeRAW}
+	// big-endian L16: the RTSP output passes raw PCM through unchanged, and L16 is big-endian there
+	codec := &core.Codec{Name: core.CodecPCM, ClockRate: format.SampleRate, Channels: 1, PayloadType: core.PayloadTypeRAW}
 	media := &core.Media{Kind: core.KindAudio, Direction: core.DirectionRecvonly, Codecs: []*core.Codec{codec}}
 	return &duplex{recv: core.NewReceiver(media, codec), aec: aec.New(duplexDelayHint)}, media
 }
@@ -45,7 +46,7 @@ func (d *duplex) handle(r baichuan.TalkReturn) {
 	}
 	payload := make([]byte, 2*n)
 	for i, s := range out {
-		binary.LittleEndian.PutUint16(payload[2*i:], uint16(s))
+		binary.BigEndian.PutUint16(payload[2*i:], uint16(s))
 	}
 	d.recv.WriteRTP(&rtp.Packet{Header: rtp.Header{Timestamp: d.ts}, Payload: payload})
 	d.ts += uint32(n)

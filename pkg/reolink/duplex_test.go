@@ -31,9 +31,9 @@ func TestDuplexSourceMedias(t *testing.T) {
 		kinds = append(kinds, m.String())
 	}
 	got := strings.Join(kinds, " | ")
-	if strings.Contains(got, "MPEG4-GENERIC") || !strings.Contains(got, "recvonly, PCML/16000") ||
+	if strings.Contains(got, "MPEG4-GENERIC") || !strings.Contains(got, "recvonly, L16/16000") ||
 		!strings.Contains(got, "video, recvonly") || !strings.Contains(got, "sendonly") {
-		t.Fatalf("duplex medias = %s; want video, PCML/16000 and the backchannel, no AAC", got)
+		t.Fatalf("duplex medias = %s; want video, L16/16000 and the backchannel, no AAC", got)
 	}
 	for _, r := range producer.Receivers {
 		if r.Codec.Name == core.CodecAAC {
@@ -89,7 +89,7 @@ func TestDuplexTrackCancelsEcho(t *testing.T) {
 	(&core.Node{Input: func(p *rtp.Packet) {
 		stamps = append(stamps, p.Timestamp)
 		for i := 0; i+1 < len(p.Payload); i += 2 {
-			out = append(out, int16(binary.LittleEndian.Uint16(p.Payload[i:])))
+			out = append(out, int16(binary.BigEndian.Uint16(p.Payload[i:])))
 		}
 	}}).WithParent(&d.recv.Node)
 	for off := 0; off+1024 <= len(mic); off += 1024 {
