@@ -183,7 +183,7 @@ func TestDuplexKeepsSessionOpen(t *testing.T) {
 }
 
 // An open session that stops delivering talk return blocks (the camera ended the talk, for the
-// Reolink app for example) is closed and opened again.
+// Reolink app for example) is closed and, after the retry pause, opened again.
 func TestDuplexReopensSilentSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -203,18 +203,23 @@ func TestDuplexReopensSilentSession(t *testing.T) {
 	done := make(chan struct{})
 	go b.keepOpen(done, nil)
 	defer close(done)
-	deadline := time.Now().Add(5 * time.Second)
+	// closed after duplexStall, reopened after talkRetryDelay, not before
+	time.Sleep(duplexStall + time.Second)
+	mu.Lock()
+	first := sessions[0]
+	mu.Unlock()
+	b.mu.Lock() // keepOpen closes sessions under b.mu
+	closed := first.closes
+	b.mu.Unlock()
+	if closed != 1 || opens.Load() != 1 {
+		t.Fatalf("after a stall: %d closes, %d opens; want the silent session closed and no reopen yet", closed, opens.Load())
+	}
+	deadline := time.Now().Add(talkRetryDelay + 2*time.Second)
 	for opens.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if opens.Load() < 2 {
-		t.Fatal("a session that delivered nothing for over 2 s was not reopened")
-	}
-	mu.Lock()
-	closed := sessions[0].closes
-	mu.Unlock()
-	if closed != 1 {
-		t.Fatalf("the silent session was closed %d times, want once", closed)
+	if opens.Load() != 2 {
+		t.Fatal("a stalled session was not reopened after the retry pause")
 	}
 }
 

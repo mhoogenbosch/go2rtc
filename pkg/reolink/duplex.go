@@ -2,6 +2,7 @@ package reolink
 
 import (
 	"encoding/binary"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -58,9 +59,13 @@ func (d *duplex) handle(r baichuan.TalkReturn) {
 // (the camera ended the talk on its side, for example for the Reolink app)
 const duplexStall = 2 * time.Second
 
+// duplexMaxRetry caps the pause between attempts; Write honours it too, so a longer one would mute
+// the talker after the camera was busy
+const duplexMaxRetry = 30 * time.Second
+
 // keepOpen holds the talk session open while the producer runs and its profile lives: it reopens
-// the session after a failure, with a growing pause (talkRetryDelay up to a minute), and when an
-// open session stops delivering talk return blocks.
+// the session after a failure or when an open session stops delivering talk return blocks, with a
+// growing pause (talkRetryDelay up to duplexMaxRetry).
 func (b *backchannel) keepOpen(done, profileDone <-chan struct{}) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -69,12 +74,16 @@ func (b *backchannel) keepOpen(done, profileDone <-chan struct{}) {
 	lastChange := time.Now()
 	for {
 		b.mu.Lock()
+		if b.talk == nil {
+			// no session: the stall clock starts again when one opens, by keepOpen or by Write
+			lastChange = time.Now()
+		}
 		switch {
 		case b.closed:
 		case b.talk == nil && !time.Now().Before(b.retryAt):
 			if err := b.open(); err != nil {
 				b.retryAt = time.Now().Add(retry)
-				retry = min(2*retry, time.Minute)
+				retry = min(2*retry, duplexMaxRetry)
 				b.mu.Unlock()
 				b.producer.talkFailed(err)
 				b.mu.Lock()
@@ -86,9 +95,14 @@ func (b *backchannel) keepOpen(done, profileDone <-chan struct{}) {
 			if blocks := b.duplex.blocks.Load(); blocks != lastBlocks {
 				lastBlocks, lastChange = blocks, time.Now()
 			} else if time.Since(lastChange) > duplexStall {
-				// open but silent: the camera ended the talk; start a fresh session
+				// open but silent: the camera ended the talk (or never sends a return); start a
+				// fresh session after the same growing pause as a failed open
 				_ = b.closeSession()
-				lastChange = time.Now()
+				b.retryAt = time.Now().Add(retry)
+				retry = min(2*retry, duplexMaxRetry)
+				b.mu.Unlock()
+				b.producer.talkFailed(errors.New("reolink: duplex talk return stalled"))
+				b.mu.Lock()
 			}
 		}
 		b.mu.Unlock()
