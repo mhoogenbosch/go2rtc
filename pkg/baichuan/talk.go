@@ -194,6 +194,11 @@ func (t *Talk) Close(ctx context.Context) error {
 		t.mu.Lock()
 		t.closed = true
 		t.mu.Unlock()
+		t.client.talkReturnMu.Lock()
+		if t.client.talkReturnOwner == t {
+			t.client.talkReturn, t.client.talkReturnOwner = nil, nil
+		}
+		t.client.talkReturnMu.Unlock()
 		go func() {
 			if t.client.ctx.Err() == nil {
 				closeCtx, cancel := context.WithTimeout(t.client.ctx, t.client.cfg.Timeout)

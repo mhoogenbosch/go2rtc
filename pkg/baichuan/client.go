@@ -61,6 +61,10 @@ type Client struct {
 	deviceMu     sync.Mutex
 	device       DeviceInfo
 	deviceKnown  bool
+
+	talkReturnMu    sync.RWMutex
+	talkReturn      func(TalkReturn)
+	talkReturnOwner *Talk
 }
 
 func (c *Client) Format(state fmt.State, _ rune) {
@@ -158,6 +162,10 @@ func (c *Client) readLoop() {
 		if err != nil {
 			c.shutdown(fmt.Errorf("baichuan: decode message: %w", err))
 			return
+		}
+		if msg.header.Command == commandTalkData && pending.response == nil {
+			// unsolicited: the talk return of a mixAudioStream session (parsed into new slices)
+			c.deliverTalkReturn(msg.payload)
 		}
 		if msg.binary {
 			if msg.header.Command == commandPreview && preview != nil {
