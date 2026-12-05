@@ -258,6 +258,10 @@ func (b *backchannel) open() error {
 		start = b.producer.profile.startTalk
 	}
 	talk, err := start(ctx)
+	if err != nil {
+		// never touch the session of a failed start: it may be a nil pointer in the interface
+		talk = nil
+	}
 	if err == nil {
 		if format := talk.Format(); format != b.format {
 			err = fmt.Errorf("reolink: talkback format changed from %+v to %+v", b.format, format)
