@@ -357,3 +357,65 @@ func TestTalkMeterG722IgnoresRoomNoise(t *testing.T) {
 		}
 	}
 }
+
+func TestDuckFloorIgnoresShortLoudVisitor(t *testing.T) {
+	// half a second of visitor speech just before the talk: an echo at RMS ~500 must stay muted
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	duckRun(at, h, passed, -2000, 0, func(ms int) float64 {
+		if ms >= -500 {
+			return 4000
+		}
+		return 100
+	})
+	at(0)
+	c.noteTalk(newTalkMeter(pcma), speech())
+	got := duckRun(at, h, passed, 0, 1500, func(ms int) float64 {
+		if ms < 1000 {
+			return 700 // echo, RMS ~495
+		}
+		return 100
+	})
+	if len(got) > 0 && got[0] < 1000 {
+		t.Fatalf("echo counted as room after a short visitor: released at %d ms", got[0])
+	}
+}
+
+func TestDuckFloorFollowsQuieterRoom(t *testing.T) {
+	// the room gets quieter just before the talk: the lower level counts at once
+	at := fakeClock(t)
+	withTalkDuck(t, 1500*time.Millisecond)
+	c := &Conn{}
+	passed := new(int)
+	h := c.duckAudio(pcma, func(*rtp.Packet) { *passed++ })
+	duckRun(at, h, passed, -2000, 0, func(ms int) float64 {
+		if ms >= -100 {
+			return 0
+		}
+		return 380 // RMS ~270
+	})
+	at(0)
+	c.noteTalk(newTalkMeter(pcma), speech())
+	// an echo at RMS ~283 is loud against the quiet room (threshold 200), though not against the old one
+	if got := duckRun(at, h, passed, 0, 1500, func(int) float64 { return 400 }); len(got) != 0 {
+		t.Fatalf("echo released at %d ms; the room level did not follow the drop", got[0])
+	}
+}
+
+func TestDuckLoudPacketAfterReleaseRestartsQuiet(t *testing.T) {
+	at, h, passed, _ := newDuck(t, 100)
+	got := duckRun(at, h, passed, 0, 1500, func(ms int) float64 {
+		if ms == 900 {
+			return 4000 // one loud packet after the release
+		}
+		return 100
+	})
+	for _, ms := range got {
+		if ms > 900 && ms < 1200 {
+			t.Fatalf("passed at %d ms, within 300 ms of a loud packet", ms)
+		}
+	}
+}

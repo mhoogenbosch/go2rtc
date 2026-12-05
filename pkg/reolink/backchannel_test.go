@@ -394,3 +394,17 @@ func TestBackchannelG722QuietMicDoesNotOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// After a lost packet the decoder runs out of step with the browser's encoder; the same low
+// noise then decodes louder (peaks of about 30 to 40) and must still count as silence.
+func TestG722OutOfStepNoiseStaysUnderGate(t *testing.T) {
+	noise, err := os.ReadFile("../g722/testdata/noiselow.g722")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{160, 320, 480} {
+		if !silent(g722.NewDecoder().Decode(noise[offset:]), talkSilenceLevelG722) {
+			t.Fatalf("low noise decoded out of step from byte %d counts as sound", offset)
+		}
+	}
+}

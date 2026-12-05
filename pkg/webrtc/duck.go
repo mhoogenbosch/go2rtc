@@ -148,14 +148,15 @@ func (c *Conn) duckAudio(codec *core.Codec, handler core.HandlerFunc) core.Handl
 		rms, measurable := level(codec, packet.Payload)
 		if talkAt == 0 || now >= talkAt+int64(TalkDuck) {
 			// nobody talking: learn the room level. It follows a drop at once and a rise slowly,
-			// so a visitor speaking just before the talk does not count as the room.
+			// and only from sound near it, so a visitor speaking before the talk is not the room.
 			if measurable {
 				switch {
 				case !floorSet:
 					floor, floorSet = rms, true
 				case rms < floor:
 					floor = rms
-				default:
+				case rms <= 2*max(floor, duckFloorMin):
+					// only room-like sound raises it; a visitor talking does not
 					floor += (rms - floor) / 200
 				}
 				floor = min(floor, duckFloorMax)
