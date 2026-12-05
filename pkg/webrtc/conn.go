@@ -27,6 +27,9 @@ type Conn struct {
 	// talkAt (unix nanoseconds): when the browser last spoke into its
 	// microphone; camera audio to it stays muted after that, see TalkDuck.
 	talkAt atomic.Int64
+	// NoTalkDuck turns TalkDuck off for this connection, for a stream whose camera audio is
+	// already echo-cancelled (internal/webrtc: talk_duck_skip)
+	NoTalkDuck bool
 }
 
 func NewConn(pc *webrtc.PeerConnection) *Conn {
@@ -104,7 +107,7 @@ func NewConn(pc *webrtc.PeerConnection) *Conn {
 		}
 
 		// the browser's microphone (backchannel) drives TalkDuck
-		duck := TalkDuck > 0 && c.Mode == core.ModePassiveConsumer && remote.Kind() == webrtc.RTPCodecTypeAudio
+		duck := TalkDuck > 0 && !c.NoTalkDuck && c.Mode == core.ModePassiveConsumer && remote.Kind() == webrtc.RTPCodecTypeAudio
 		var meter *talkMeter
 		if duck {
 			meter = newTalkMeter(codec)

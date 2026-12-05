@@ -24,6 +24,9 @@ func Init() {
 			IceServers []pion.ICEServer `yaml:"ice_servers"`
 			Filters    webrtc.Filters   `yaml:"filters"`
 			TalkDuck   string           `yaml:"talk_duck"`
+			// TalkDuckSkip lists streams whose camera audio is already echo-cancelled (a Reolink
+			// ?duplex=1 source): no talk_duck there, so the talker hears the camera while talking
+			TalkDuckSkip []string `yaml:"talk_duck_skip"`
 		} `yaml:"webrtc"`
 	}
 
@@ -36,6 +39,9 @@ func Init() {
 
 	log = app.GetLogger("webrtc")
 
+	for _, name := range cfg.Mod.TalkDuckSkip {
+		talkDuckSkip[name] = true
+	}
 	if cfg.Mod.TalkDuck != "" {
 		if d, err := time.ParseDuration(cfg.Mod.TalkDuck); err == nil && d > 0 {
 			webrtc.TalkDuck = d
@@ -125,6 +131,9 @@ var log zerolog.Logger
 
 var PeerConnection func(active bool) (*pion.PeerConnection, error)
 
+// talkDuckSkip holds the stream names from talk_duck_skip
+var talkDuckSkip = map[string]bool{}
+
 func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
 	var stream *streams.Stream
 	var mode core.Mode
@@ -180,6 +189,7 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
 
 	conn := webrtc.NewConn(pc)
 	conn.Mode = mode
+	conn.NoTalkDuck = mode == core.ModePassiveConsumer && talkDuckSkip[query.Get("src")]
 	conn.Protocol = "ws"
 	conn.UserAgent = tr.Request.UserAgent()
 	conn.Listen(func(msg any) {
@@ -250,7 +260,8 @@ func asyncHandler(tr *ws.Transport, msg *ws.Message) (err error) {
 	return nil
 }
 
-func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string) (answer string, err error) {
+// ExchangeSDP answers a browser offer for stream. opts adjust the connection before it is used.
+func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string, opts ...func(*webrtc.Conn)) (answer string, err error) {
 	pc, err := PeerConnection(false)
 	if err != nil {
 		log.Error().Err(err).Caller().Send()
@@ -262,6 +273,9 @@ func ExchangeSDP(stream *streams.Stream, offer, desc, userAgent string) (answer 
 	conn.FormatName = desc
 	conn.UserAgent = userAgent
 	conn.Protocol = "http"
+	for _, opt := range opts {
+		opt(conn)
+	}
 	conn.Listen(func(msg any) {
 		switch msg := msg.(type) {
 		case pion.PeerConnectionState:

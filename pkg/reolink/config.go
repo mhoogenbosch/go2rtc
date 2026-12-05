@@ -20,10 +20,12 @@ type source struct {
 	backchannel   bool
 	suppressVideo bool
 	suppressAudio bool
-	username      string
-	password      string
-	identity      string
-	protocol      string
+	// duplex: offer the echo-cancelled talk return instead of the camera's audio (see duplex.go)
+	duplex   bool
+	username string
+	password string
+	identity string
+	protocol string
 }
 
 func (s source) Format(state fmt.State, _ rune) {
@@ -53,7 +55,8 @@ func parseURL(rawURL string) (source, error) {
 	}
 	for key, values := range query {
 		if key != "channel" && key != "stream" && key != "backchannel" && key != "transport" &&
-			key != "local" && key != "broadcast" && key != "video" && key != "audio" || len(values) != 1 {
+			key != "local" && key != "broadcast" && key != "video" && key != "audio" && key != "duplex" ||
+			len(values) != 1 {
 			return source{}, fmt.Errorf("reolink: invalid query parameter")
 		}
 	}
@@ -149,6 +152,16 @@ func parseURL(rawURL string) (source, error) {
 	s.suppressAudio = !enabled
 	if s.suppressVideo && s.suppressAudio && !s.backchannel {
 		return source{}, fmt.Errorf("reolink: source has no enabled media")
+	}
+	switch query.Get("duplex") {
+	case "", "0":
+	case "1":
+		if !s.backchannel {
+			return source{}, fmt.Errorf("reolink: duplex needs the backchannel")
+		}
+		s.duplex = true
+	default:
+		return source{}, fmt.Errorf("reolink: invalid duplex")
 	}
 
 	return s, nil

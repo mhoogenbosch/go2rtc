@@ -71,6 +71,9 @@ type backchannel struct {
 	playEnd   time.Time
 	lastSound time.Time
 	retryAt   time.Time
+	// duplex (a ?duplex=1 source): the session stays open while the producer runs and its talk
+	// return feeds the echo-cancelled audio track
+	duplex *duplex
 }
 
 func (p *Producer) AddTrack(media *core.Media, codec *core.Codec, track *core.Receiver) error {
@@ -265,6 +268,13 @@ func (b *backchannel) open() error {
 			b.talk = talk
 			b.encoder = baichuan.ADPCMEncoder{}
 			b.playEnd = time.Time{}
+			if b.duplex != nil {
+				if r, ok := talk.(interface {
+					OnReturn(func(baichuan.TalkReturn))
+				}); ok {
+					r.OnReturn(b.duplex.handle)
+				}
+			}
 		}
 	}
 	cancel()
@@ -327,6 +337,11 @@ func (b *backchannel) closeIdle() {
 	}
 	if wait := time.Until(b.idleAt); wait > 0 {
 		b.idle.Reset(wait)
+		b.mu.Unlock()
+		return
+	}
+	if b.duplex != nil {
+		// a duplex session stays open while the producer runs (keepOpen)
 		b.mu.Unlock()
 		return
 	}

@@ -52,10 +52,27 @@ func newProducer(s source, profile *Profile, talkFormat *baichuan.TalkFormat) *P
 		profile: profile,
 		ctx:     ctx, cancel: cancel,
 	}
-	p.Medias = append(p.Medias, profile.pipeline.medias...)
-	p.Receivers = append(p.Receivers, profile.receivers...)
+	duplexOn := s.duplex && talkFormat != nil
+	for _, media := range profile.pipeline.medias {
+		if duplexOn && media.Kind == core.KindAudio {
+			continue // the echo-cancelled talk return takes the place of the camera's audio
+		}
+		p.Medias = append(p.Medias, media)
+	}
+	for _, receiver := range profile.receivers {
+		if duplexOn && receiver.Media.Kind == core.KindAudio {
+			continue
+		}
+		p.Receivers = append(p.Receivers, receiver)
+	}
 	if talkFormat != nil {
 		p.talk = &backchannel{producer: p, format: *talkFormat, maxAhead: talkMaxAhead, gateSilence: true}
+		if duplexOn {
+			d, media := newDuplex(*talkFormat)
+			p.talk.duplex = d
+			p.Medias = append(p.Medias, media)
+			p.Receivers = append(p.Receivers, d.recv)
+		}
 		p.Medias = append(p.Medias, &core.Media{
 			Kind: core.KindAudio, Direction: core.DirectionSendonly,
 			Codecs: talkCodecs(talkFormat.SampleRate),
@@ -66,6 +83,9 @@ func newProducer(s source, profile *Profile, talkFormat *baichuan.TalkFormat) *P
 
 func (p *Producer) Start() error {
 	p.profile.startProfile()
+	if p.talk != nil && p.talk.duplex != nil {
+		go p.talk.keepOpen(p.ctx.Done())
+	}
 	select {
 	case <-p.profile.done:
 		if err := p.ctx.Err(); err != nil {
@@ -150,6 +170,8 @@ type producerDiagnostics struct {
 	Recv       uint64             `json:"bytes_recv,omitempty"`
 	Send       uint64             `json:"bytes_send,omitempty"`
 	Reolink    profileDiagnostics `json:"reolink"`
+	// DuplexBlocks counts echo-cancelled talk return blocks (a ?duplex=1 source)
+	DuplexBlocks uint64 `json:"duplex_blocks,omitempty"`
 }
 
 type profileDiagnostics struct {
@@ -212,5 +234,13 @@ func (p *Producer) MarshalJSON() ([]byte, error) {
 	return json.Marshal(&producerDiagnostics{
 		ID: p.ID, FormatName: p.FormatName, Protocol: p.Protocol, RemoteAddr: p.RemoteAddr,
 		Medias: p.Medias, Recv: p.profile.recvBytes.Load(), Send: p.send.Load(), Reolink: p.diagnostics(),
+		DuplexBlocks: p.duplexBlocks(),
 	})
+}
+
+func (p *Producer) duplexBlocks() uint64 {
+	if p.talk == nil || p.talk.duplex == nil {
+		return 0
+	}
+	return p.talk.duplex.blocks.Load()
 }

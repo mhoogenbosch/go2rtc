@@ -77,6 +77,10 @@ func (r *Registry) Dial(rawURL string) (*Producer, error) {
 		r.abort(profile)
 		return nil, fmt.Errorf("reolink: backchannel-only source requires camera talkback")
 	}
+	if s.duplex && talk == nil {
+		r.abort(profile)
+		return nil, fmt.Errorf("reolink: duplex source requires camera talkback")
+	}
 	return newProducer(s, profile, talk), nil
 }
 
