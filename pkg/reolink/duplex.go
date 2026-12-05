@@ -88,12 +88,12 @@ func (b *backchannel) keepOpen(done, profileDone <-chan struct{}) {
 				b.producer.talkFailed(err)
 				b.mu.Lock()
 			} else {
-				retry = talkRetryDelay
 				lastChange = time.Now()
 			}
 		case b.talk != nil:
 			if blocks := b.duplex.blocks.Load(); blocks != lastBlocks {
-				lastBlocks, lastChange = blocks, time.Now()
+				// talk return flows: only now is the session good, so only now the pause resets
+				lastBlocks, lastChange, retry = blocks, time.Now(), talkRetryDelay
 			} else if time.Since(lastChange) > duplexStall {
 				// open but silent: the camera ended the talk (or never sends a return); start a
 				// fresh session after the same growing pause as a failed open
