@@ -16,6 +16,9 @@ import (
 // measures the delay itself; the hint only cleans the first second of a talk.
 const duplexDelayHint = 1289
 
+// duplexTalkMode is the talk mode in which a camera sends its talk return.
+const duplexTalkMode = "mixAudioStream"
+
 // duplex turns the talk return of a mixAudioStream camera into an echo-free audio track: while a
 // talk session is open the camera sends its raw microphone together with what its speaker played,
 // and the canceller takes the speaker out of the microphone. A source with ?duplex=1 offers that

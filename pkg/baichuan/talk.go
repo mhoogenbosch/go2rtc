@@ -20,6 +20,9 @@ type TalkFormat struct {
 	SampleRate      uint32
 	SamplePrecision uint32
 	SamplesPerBlock uint32
+	// Mode is the audioStreamMode of the talk config, for example mixAudioStream (the camera sends
+	// its microphone and speaker reference back during a talk) or followVideoStream (it does not).
+	Mode string
 }
 
 func (f TalkFormat) BytesPerBlock() int {
@@ -78,7 +81,7 @@ func unsupportedTalkStatus(code uint16) bool {
 func formatOf(config talkConfig) TalkFormat {
 	return TalkFormat{
 		SampleRate: config.Audio.SampleRate, SamplePrecision: config.Audio.SamplePrecision,
-		SamplesPerBlock: config.Audio.SamplesPerBlock,
+		SamplesPerBlock: config.Audio.SamplesPerBlock, Mode: config.Mode,
 	}
 }
 

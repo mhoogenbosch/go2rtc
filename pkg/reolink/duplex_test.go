@@ -16,7 +16,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-var duplexFormat = baichuan.TalkFormat{SampleRate: 16000, SamplePrecision: 16, SamplesPerBlock: 1024}
+var duplexFormat = baichuan.TalkFormat{SampleRate: 16000, SamplePrecision: 16, SamplesPerBlock: 1024, Mode: "mixAudioStream"}
 
 func TestDuplexSourceMedias(t *testing.T) {
 	opener := &fakeProfileOpener{talk: &duplexFormat}
@@ -54,6 +54,34 @@ func TestDuplexNeedsTalkback(t *testing.T) {
 	if _, err := registry.Dial("reolink://admin:secret@camera/main?duplex=1"); err == nil ||
 		!strings.Contains(err.Error(), "duplex source requires camera talkback") {
 		t.Fatalf("duplex on a camera without talkback: %v", err)
+	}
+}
+
+// A camera that answers a talk in followVideoStream mode sends no talk return: duplex is refused
+// instead of giving a silent track.
+func TestDuplexNeedsMixAudioStream(t *testing.T) {
+	for _, mode := range []string{"followVideoStream", ""} {
+		format := duplexFormat
+		format.Mode = mode
+		opener := &fakeProfileOpener{talk: &format}
+		registry := testRegistry(opener.open)
+		_, err := registry.Dial("reolink://admin:secret@camera/main?duplex=1")
+		if err == nil || !strings.Contains(err.Error(), "requires talk mode mixAudioStream") {
+			t.Fatalf("duplex on a camera in mode %q: %v", mode, err)
+		}
+		// the refused dial leaves nothing open: no camera state, its profile input closed
+		registry.mu.Lock()
+		cameras := len(registry.cameras)
+		registry.mu.Unlock()
+		if cameras != 0 || !opener.input(0).closed.Load() {
+			t.Fatalf("refused duplex left %d cameras, input closed %v", cameras, opener.input(0).closed.Load())
+		}
+		// the same camera without duplex still gets its ordinary backchannel
+		producer, err := registry.Dial("reolink://admin:secret@camera/main")
+		if err != nil {
+			t.Fatalf("plain source on a camera in mode %q: %v", mode, err)
+		}
+		producer.Stop()
 	}
 }
 

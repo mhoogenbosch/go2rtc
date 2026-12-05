@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash"
+	"strings"
 	"sync"
 
 	"github.com/AlexxIT/go2rtc/pkg/baichuan"
@@ -80,6 +81,13 @@ func (r *Registry) Dial(rawURL string) (*Producer, error) {
 	if s.duplex && talk == nil {
 		r.abort(profile)
 		return nil, fmt.Errorf("reolink: duplex source requires camera talkback")
+	}
+	// Only a camera in mixAudioStream talk mode sends its microphone back during a talk; on any
+	// other camera a duplex source would give a silent track and keep reopening the talk session.
+	// talk.Mode is the mode go2rtc asks for in the TalkConfig, so this is what the camera will do.
+	if s.duplex && !strings.EqualFold(talk.Mode, duplexTalkMode) {
+		r.abort(profile)
+		return nil, fmt.Errorf("reolink: duplex source requires talk mode %s, camera uses %q", duplexTalkMode, talk.Mode)
 	}
 	return newProducer(s, profile, talk), nil
 }

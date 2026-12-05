@@ -316,3 +316,33 @@ func FuzzDecodeADPCMBlock(f *testing.F) {
 		_, _ = DecodeADPCMBlock(block)
 	})
 }
+
+// The talk mode reaches the caller: a duplex source needs to know whether the camera sends its
+// talk return (mixAudioStream) or not (followVideoStream). It is the mode go2rtc sends in the
+// TalkConfig: speaker if offered, otherwise the first one in the list.
+func TestTalkFormatCarriesMode(t *testing.T) {
+	for _, tc := range []struct {
+		offered []string
+		mode    string
+	}{
+		{[]string{"mixAudioStream"}, "mixAudioStream"},
+		{[]string{"followVideoStream"}, "followVideoStream"},
+		{[]string{"followVideoStream", "mixAudioStream"}, "followVideoStream"},
+		{[]string{"mixAudioStream", "speaker"}, "speaker"},
+	} {
+		ability := &talkAbility{Duplexes: []talkDuplex{{Value: "fullDuplex"}}}
+		for _, m := range tc.offered {
+			ability.Modes = append(ability.Modes, talkMode{Value: m})
+		}
+		ability.Configs = append(ability.Configs, struct {
+			Value talkAudioConfig `xml:"audioConfig"`
+		}{talkAudioConfig{AudioType: "adpcm", SampleRate: 16000, SamplePrecision: 16, SamplesPerBlock: 1024}})
+		config, err := selectTalkConfig(0, ability)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := formatOf(config).Mode; got != tc.mode {
+			t.Fatalf("offered %v: format mode = %q, want %q", tc.offered, got, tc.mode)
+		}
+	}
+}
