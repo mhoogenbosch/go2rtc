@@ -161,8 +161,9 @@ func (c *Conn) duckAudio(codec *core.Codec, handler core.HandlerFunc) core.Handl
 					floor += (rms - floor) / 200
 				default:
 					// louder sound only creeps it towards twice the quietest room level, a fixed
-					// target: a fan is learned within a minute or two, and a visitor talking on and
-					// on cannot raise the threshold beyond four times the quiet room
+					// target, so a visitor talking on and on cannot raise the threshold beyond four
+					// times the quiet room. The price: a room that stays louder than that (a loud
+					// fan) is never learned and gets the full TalkDuck, which errs on the safe side.
 					if target := 2 * max(base, duckFloorMin); floor < target {
 						floor += (target - floor) / 2000
 					}
